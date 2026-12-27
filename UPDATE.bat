@@ -62,7 +62,7 @@ echo        Checking remote commit...
 set "REMOTE_SHA="
 curl -s -H "User-Agent: pes-api-updater" --connect-timeout 8 --max-time 15 "%REPO_API%" -o "%TEMP%\pes_sha.json" >nul 2>&1
 if not exist "%TEMP%\pes_sha.json" goto :sha_unknown
-for /f "tokens=2 delims=:" %%a in ('findstr /C:"\"sha\"" "%TEMP%\pes_sha.json"') do if not defined REMOTE_SHA (
+for /f "tokens=2 delims=:," %%a in ('findstr /C:"\"sha\"" "%TEMP%\pes_sha.json"') do if not defined REMOTE_SHA (
     set "_t=%%a"
     set "_t=!_t: =!"
     set "_t=!_t:"=!"
