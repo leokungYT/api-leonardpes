@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+requests
+msgpack
+zstandard
+cryptography
+mitmproxy
+pydantic

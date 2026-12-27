@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# Runtime accounts & credentials (DO NOT COMMIT)
+accounts/
+bin/proxy.txt
+*.dat
+
+# Captured traffic & APK binaries
+pes_api/_captures/
+pes_api/_artifacts/
+*.apk
+*.xapk
+*.so
+*.log

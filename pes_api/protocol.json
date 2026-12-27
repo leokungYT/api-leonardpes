@@ -1,0 +1,11 @@
+{
+  "base_url": "https://pes22-game.cs.konami.net",
+  "register_path": "/pes22/gate/gate_CMD_CREATE_USER.php",
+  "login_path": "/pes22/gate/gate_CMD_LOGIN.php",
+  "client_version": "6.2.1",
+  "app_version": "11.2.1",
+  "app_hash": "097679ed613607ef3d17b04e51784568",
+  "s_keyword": "\u0002ZGx\\[hp",
+  "default_headers": {},
+  "dat_version": "2.0.0"
+}

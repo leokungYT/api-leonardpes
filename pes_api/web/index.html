@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PES ID API — Reroll Live Dashboard</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #121620;
+    --panel-2: #171c28;
+    --border: #232a3a;
+    --text: #e5e7eb;
+    --muted: #8b95a7;
+    --green: #10b981;
+    --blue: #0ea5e9;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #6366f1;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", Tahoma, sans-serif;
+    font-size: 13px;
+    display: flex;
+    min-height: 100vh;
+  }
+  /* Sidebar */
+  .sidebar {
+    width: 220px;
+    background: #0d1119;
+    border-right: 1px solid var(--border);
+    padding: 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px;
+    font-weight: 700;
+    font-size: 15px;
+    color: #fff;
+  }
+  .badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: #1f2937;
+    color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .badge.live { color: var(--green); border-color: rgba(16,185,129,.35); background: rgba(16,185,129,.1); }
+  .nav-group-title {
+    font-size: 11px;
+    color: var(--muted);
+    padding: 4px 8px;
+    text-transform: uppercase;
+    letter-spacing: .5px;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 10px;
+    border-radius: 8px;
+    color: #cbd5e1;
+    cursor: pointer;
+    border: 1px solid transparent;
+    text-decoration: none;
+  }
+  .nav-item:hover { background: var(--panel); }
+  .nav-item.active {
+    background: linear-gradient(90deg, rgba(16,185,129,.15), rgba(16,185,129,.03));
+    border-color: rgba(16,185,129,.35);
+    color: #fff;
+    font-weight: 600;
+  }
+  .sidebar-footer {
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  /* Main */
+  .main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding-bottom: 76px;
+  }
+  .topbar {
+    height: 52px;
+    border-bottom: 1px solid var(--border);
+    padding: 0 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #0d1119;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; }
+  .pill {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: #cbd5e1;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.pause { background: var(--amber); }
+
+  .content {
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* KPI Row */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .kpi-head {
+    display: flex;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: 12px;
+    margin-bottom: 6px;
+  }
+  .kpi-val {
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.15;
+    margin-bottom: 4px;
+  }
+  .kpi-sub { font-size: 11px; color: var(--muted); }
+  .c-green { color: var(--green); }
+  .c-red { color: var(--red); }
+  .c-blue { color: var(--blue); }
+  .c-amber { color: var(--amber); }
+
+  /* Middle Grid */
+  .mid-grid {
+    display: grid;
+    grid-template-columns: 1.45fr 1fr;
+    gap: 12px;
+  }
+  .card-title {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    font-weight: 600;
+    color: #f3f4f6;
+  }
+  .legend { display: flex; gap: 10px; font-size: 11px; color: var(--muted); font-weight: 400; }
+  .legend span { display: inline-flex; align-items: center; gap: 4px; }
+
+  .chart-box {
+    height: 185px;
+    background: #0d1119;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px;
+  }
+  svg.speed-svg { width: 100%; height: 100%; display: block; }
+
+  /* Worker Grid */
+  .worker-grid {
+    display: grid;
+    grid-template-columns: repeat(16, minmax(0, 1fr));
+    gap: 4px;
+    max-height: 185px;
+    overflow-y: auto;
+    padding: 4px;
+    background: #0d1119;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .w-tile {
+    height: 13px;
+    border-radius: 3px;
+    background: #1f2937;
+    transition: background .15s;
+  }
+  .w-tile.working { background: var(--blue); }
+  .w-tile.success { background: var(--green); }
+  .w-tile.retry { background: var(--amber); }
+  .w-tile.fail { background: var(--red); }
+
+  /* Bottom Grid */
+  .bot-grid {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr;
+    gap: 12px;
+  }
+  .progress-bar {
+    height: 8px;
+    border-radius: 999px;
+    background: #1f2937;
+    overflow: hidden;
+    display: flex;
+    margin-bottom: 12px;
+  }
+  .seg-work { background: var(--blue); }
+  .seg-ok { background: var(--green); }
+  .seg-retry { background: var(--amber); }
+  .seg-fail { background: var(--red); }
+  .stat-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 7px 0;
+    border-bottom: 1px solid rgba(35,42,58,.6);
+    font-size: 12px;
+  }
+  .stat-row:last-child { border-bottom: none; }
+
+  .id-list {
+    max-height: 165px;
+    overflow-y: auto;
+    font-family: Consolas, monospace;
+    font-size: 12px;
+  }
+  .id-row {
+    display: grid;
+    grid-template-columns: 52px 135px 1fr 70px;
+    gap: 8px;
+    padding: 5px 6px;
+    border-bottom: 1px solid rgba(35,42,58,.5);
+    align-items: center;
+  }
+  .id-row:hover { background: var(--panel-2); }
+
+  /* Sticky Bottom Control Bar */
+  .bottom-bar {
+    position: fixed;
+    left: 220px;
+    right: 0;
+    bottom: 0;
+    background: #0d1119;
+    border-top: 1px solid var(--border);
+    padding: 10px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    z-index: 20;
+  }
+  .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .ctrl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    padding: 5px 9px;
+    border-radius: 8px;
+  }
+  .ctrl-group label { color: var(--muted); font-size: 12px; }
+  .ctrl-group input[type="number"] {
+    width: 68px;
+    background: #0b0e14;
+    border: 1px solid var(--border);
+    color: #fff;
+    border-radius: 5px;
+    padding: 3px 6px;
+    font-size: 12px;
+  }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: #fff;
+    padding: 7px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn:hover { filter: brightness(1.12); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-green { background: var(--green); border-color: var(--green); color: #052e16; }
+  .btn-amber { background: var(--amber); border-color: var(--amber); color: #1f1300; }
+  .btn-red { background: var(--red); border-color: var(--red); color: #fff; }
+  .btn-blue { background: var(--purple); border-color: var(--purple); color: #fff; }
+
+  /* Log Drawer */
+  .log-box {
+    background: #0d1119;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-family: Consolas, monospace;
+    font-size: 11.5px;
+    max-height: 150px;
+    overflow-y: auto;
+    color: #cbd5e1;
+  }
+  .log-line { padding: 2px 0; }
+
+  /* Modal (Proxy & Settings) */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, .65);
+    backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 640px;
+    max-width: 94vw;
+    background: #161b26;
+    border: 1px solid #2b3448;
+    border-radius: 14px;
+    box-shadow: 0 24px 60px rgba(0,0,0,.6);
+    overflow: hidden;
+  }
+  .modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    font-weight: 700;
+    font-size: 15px;
+  }
+  .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .field label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 5px; }
+  .field select, .field input, .field textarea {
+    width: 100%;
+    background: #0d1119;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: #fff;
+    padding: 8px 10px;
+    font-family: inherit;
+    font-size: 13px;
+  }
+  .field textarea {
+    min-height: 170px;
+    font-family: Consolas, monospace;
+    font-size: 12.5px;
+    resize: vertical;
+  }
+  .modal-footer {
+    padding: 12px 18px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #121620;
+  }
+
+  @media (max-width: 1100px) {
+    .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+    .mid-grid, .bot-grid { grid-template-columns: 1fr; }
+    .sidebar { display: none; }
+    .bottom-bar { left: 0; }
+  }
+</style>
+</head>
+<body>
+
+<aside class="sidebar">
+  <div class="brand">
+    <span>PES-API</span>
+    <span class="badge live">v0.1</span>
+  </div>
+  <div>
+    <div class="nav-group-title">สร้าง & ฟาร์ม</div>
+    <div class="nav-item active" id="nav-reroll" onclick="switchMode('reroll')"><span>Reroll (HTTP)</span><span class="badge live" id="nav-run-badge">READY</span></div>
+    <div class="nav-item" id="nav-daily" onclick="switchMode('daily')"><span>Daily (รับรายวัน)</span><span class="badge" id="nav-daily-badge">READY</span></div>
+    <a class="nav-item" href="/docs" target="_blank"><span>Swagger API</span><span class="badge">/docs</span></a>
+  </div>
+  <div>
+    <div class="nav-group-title">เครื่องมือ</div>
+    <div class="nav-item" onclick="openProxyModal()"><span>จัดการ Proxy</span><span class="badge" id="nav-proxy-count">0</span></div>
+    <div class="nav-item" onclick="openSettingsModal()"><span>ตั้งค่า Protocol</span><span class="badge" id="nav-ver">6.2.0</span></div>
+  </div>
+  <div class="sidebar-footer">
+    <div style="font-size:11px;color:var(--muted)">ไฟล์ในคลัง accounts/:</div>
+    <div style="font-size:13px;font-weight:700;color:var(--green)" id="side-accounts-total">0 ไฟล์</div>
+  </div>
+</aside>
+
+<div class="main">
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="dot" id="live-dot"></span>
+      <span id="topbar-title">จอติดตามสด · Reroll (Headless HTTP)</span>
+    </div>
+    <div class="topbar-right">
+      <span class="pill">Client: <strong id="top-ver">6.2.0</strong></span>
+      <button class="btn" onclick="openProxyModal()">🌐 กรอก / จัดการ Proxy (<span id="top-proxy-count">0</span>)</button>
+      <button class="btn" onclick="openSettingsModal()">⚙️ ตั้งค่า</button>
+    </div>
+  </header>
+
+  <div class="content">
+    <!-- KPI Cards -->
+    <div class="kpi-grid">
+      <div class="card">
+        <div class="kpi-head"><span id="kpi-1-title">สร้างสำเร็จ</span><span id="kpi-status-txt">พร้อมทำงาน</span></div>
+        <div class="kpi-val c-green" id="kpi-success">0</div>
+        <div class="kpi-sub" id="kpi-accounts-sub">คลัง accounts/: 0 ไฟล์</div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>อัตราสำเร็จ</span><span id="kpi-attempts">0/0</span></div>
+        <div class="kpi-val" id="kpi-rate-pct">0%</div>
+        <div class="kpi-sub">ความเสถียร Proxy</div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>พลาด / Retry</span><span id="kpi-retry-txt">0 retry</span></div>
+        <div class="kpi-val c-red" id="kpi-fail">0</div>
+        <div class="kpi-sub">สลับ IP อัตโนมัติเมื่อพลาด</div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>ไอดี / วิ</span><span id="kpi-peak">สูงสุด 0</span></div>
+        <div class="kpi-val c-blue" id="kpi-speed">0.0</div>
+        <div class="kpi-sub">ความเร็วเฉลี่ย 5 วินาทีล่าสุด</div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>เวลาทำงาน</span><span id="kpi-workers-lbl">32W</span></div>
+        <div class="kpi-val" id="kpi-elapsed">00:00</div>
+        <div class="kpi-sub" id="kpi-target-sub">ไม่จำกัดจำนวน</div>
+      </div>
+    </div>
+
+    <!-- Speed Chart + Worker Grid -->
+    <div class="mid-grid">
+      <div class="card">
+        <div class="card-title">
+          <span>ความเร็ว 60 วินาทีล่าสุด (ไอดี/วิ)</span>
+          <span class="badge" id="chart-max-lbl">max 0</span>
+        </div>
+        <div class="chart-box">
+          <svg class="speed-svg" id="speed-svg" viewBox="0 0 600 160" preserveAspectRatio="none">
+            <polyline id="speed-area" fill="rgba(16,185,129,0.12)" stroke="none" points="0,160 600,160" />
+            <polyline id="speed-line" fill="none" stroke="#10b981" stroke-width="2.5" points="0,160 600,160" />
+          </svg>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">
+          <span id="grid-title">32 Workers</span>
+          <div class="legend">
+            <span><i class="dot" style="background:var(--blue)"></i> ทำงาน</span>
+            <span><i class="dot" style="background:var(--green)"></i> สำเร็จ</span>
+            <span><i class="dot" style="background:var(--amber)"></i> ลองใหม่</span>
+            <span><i class="dot" style="background:var(--red)"></i> พลาด</span>
+          </div>
+        </div>
+        <div class="worker-grid" id="worker-grid"></div>
+      </div>
+    </div>
+
+    <!-- Worker Breakdown + Recent IDs -->
+    <div class="bot-grid">
+      <div class="card">
+        <div class="card-title"><span>สถานะ Worker</span><span class="badge" id="wb-total">0 Workers</span></div>
+        <div class="progress-bar">
+          <div class="seg-work" id="bar-work" style="width:0%"></div>
+          <div class="seg-ok" id="bar-ok" style="width:0%"></div>
+          <div class="seg-retry" id="bar-retry" style="width:0%"></div>
+          <div class="seg-fail" id="bar-fail" style="width:0%"></div>
+        </div>
+        <div class="stat-row"><span>🔵 กำลังสร้าง / ยิงคำสั่ง</span><strong id="cnt-work">0</strong></div>
+        <div class="stat-row"><span>🟢 สร้างและบันทึกสำเร็จ</span><strong id="cnt-ok">0</strong></div>
+        <div class="stat-row"><span>🟠 ลองใหม่ / รอเปลี่ยน Proxy</span><strong id="cnt-retry">0</strong></div>
+        <div class="stat-row"><span>🔴 พลาด / Proxy หลุด</span><strong id="cnt-fail">0</strong></div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span id="recent-title">ไอดีล่าสุด</span><span class="badge" id="recent-count">0</span></div>
+        <div class="id-list" id="recent-list">
+          <div style="color:var(--muted);padding:12px 4px">ยังไม่มีรายการ — กดเริ่มทำงานเพื่อสร้างไอดี</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live Logs -->
+    <div class="card">
+      <div class="card-title"><span>Log ล่าสุด</span><span class="badge" id="log-count">0</span></div>
+      <div class="log-box" id="log-box"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Sticky Bottom Control Bar -->
+<div class="bottom-bar">
+  <div class="controls">
+    <div class="ctrl-group">
+      <label>จำนวน (0=ไม่จำกัด)</label>
+      <input type="number" id="in-count" value="100" min="0" max="100000" />
+    </div>
+    <div class="ctrl-group">
+      <label>Workers</label>
+      <input type="number" id="in-workers" value="32" min="1" max="256" />
+    </div>
+    <div class="ctrl-group">
+      <label><input type="checkbox" id="in-use-proxy" checked /> ใช้ Proxy</label>
+    </div>
+    <div class="ctrl-group">
+      <label><input type="checkbox" id="in-sync-input" /> ส่งเข้า pes/input-id ด้วย</label>
+    </div>
+    <div class="ctrl-group">
+      <label><input type="checkbox" id="in-claim-box" checked /> รับกล่องของขวัญ</label>
+    </div>
+    <div class="ctrl-group">
+      <label><input type="checkbox" id="in-claim-ads" checked /> ดูโฆษณา (Ads)</label>
+    </div>
+    <div class="ctrl-group">
+      <label><input type="checkbox" id="in-play-daily" checked /> เกมประจำวัน</label>
+    </div>
+  </div>
+  <div class="controls">
+    <button class="btn btn-green" id="btn-start" onclick="startReroll()">▶ เริ่มสร้าง</button>
+    <button class="btn btn-amber" id="btn-pause" onclick="pauseReroll()" disabled>⏸ พัก</button>
+    <button class="btn btn-red" id="btn-stop" onclick="stopReroll()" disabled>⏹ หยุดทำงาน</button>
+  </div>
+</div>
+
+<!-- Proxy Manager Modal -->
+<div class="modal-backdrop" id="proxy-modal">
+  <div class="modal">
+    <div class="modal-header">
+      <span>🌐 กรอก / จัดการ Proxy <span class="badge" id="modal-proxy-badge">bin/proxy.txt · 0 รายการ</span></span>
+      <button class="btn" onclick="closeProxyModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <div class="field">
+          <label>Protocol (สำหรับบรรทัดที่ไม่มี http:// หรือ socks5://)</label>
+          <select id="proxy-proto">
+            <option value="http">HTTP</option>
+            <option value="socks5">SOCKS5</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>บันทึกไปที่</label>
+          <input type="text" value="bin/proxy.txt (pool หลัก)" readonly />
+        </div>
+      </div>
+      <div class="field">
+        <label>วางรายการ Proxy (1 บรรทัดต่อ 1 proxy — รองรับ ip:port:user:pass หรือ http://user:pass@ip:port)</label>
+        <textarea id="proxy-textarea" placeholder="82.23.202.79:6931:user:pass&#10;http://user:pass@host:8080"></textarea>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label>Webshare Username (สำหรับเปลี่ยนยกชุด / Rotate)</label>
+          <input type="text" id="ws-user" placeholder="เช่น leonardxz" />
+        </div>
+        <div class="field">
+          <label>Webshare Password</label>
+          <input type="text" id="ws-pass" placeholder="เช่น iw2sgbk6t6xh" />
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn" onclick="applyWebshareCreds()">🔄 แทนที่ User/Pass ทั้งรายการ</button>
+        <button class="btn" onclick="addWebshareRotate()">➕ เพิ่ม Webshare Rotate (p.webshare.io:80)</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted)" id="proxy-hint">กำลังโหลด...</div>
+    </div>
+    <div class="modal-footer">
+      <div style="display:flex;gap:8px">
+        <button class="btn" onclick="loadProxiesFromServer()">↻ โหลดจากไฟล์</button>
+        <button class="btn btn-red" onclick="clearProxies()">🗑 ล้าง Proxy</button>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn" onclick="closeProxyModal()">ปิด</button>
+        <button class="btn btn-blue" onclick="saveProxies()">💾 บันทึก &amp; ใช้งานทันที</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Protocol Settings Modal -->
+<div class="modal-backdrop" id="settings-modal">
+  <div class="modal">
+    <div class="modal-header">
+      <span>⚙️ ตั้งค่า Client Protocol (protocol.json)</span>
+      <button class="btn" onclick="closeSettingsModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label>client_version (เช่น 6.2.0 หรือเวอร์ชันล่าสุด)</label>
+        <input type="text" id="cfg-client-version" />
+      </div>
+      <div class="field">
+        <label>app_hash</label>
+        <input type="text" id="cfg-app-hash" />
+      </div>
+    </div>
+    <div class="modal-footer">
+      <span style="font-size:11px;color:var(--muted)">ใช้แก้กรณีเกมอัปเดตเวอร์ชันใหม่ (ERR_DEFCLIENTVER)</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn" onclick="closeSettingsModal()">ปิด</button>
+        <button class="btn btn-blue" onclick="saveProtocol()">💾 บันทึก</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let activeMode = 'reroll';
+
+function switchMode(mode) {
+  activeMode = mode;
+  $('nav-reroll').classList.toggle('active', mode === 'reroll');
+  $('nav-daily').classList.toggle('active', mode === 'daily');
+  $('topbar-title').textContent = mode === 'daily'
+    ? 'จอติดตามสด · Daily รับรายวัน (จากคลัง accounts/)'
+    : 'จอติดตามสด · Reroll (Headless HTTP)';
+  $('kpi-1-title').textContent = mode === 'daily' ? 'รับรายวันสำเร็จ' : 'สร้างสำเร็จ';
+  $('recent-title').textContent = mode === 'daily' ? 'ไอดีรับรายวันล่าสุด' : 'ไอดีล่าสุด';
+  $('in-count').closest('.ctrl-group').style.display = mode === 'daily' ? 'none' : 'inline-flex';
+  $('in-sync-input').closest('.ctrl-group').style.display = mode === 'daily' ? 'none' : 'inline-flex';
+  $('btn-start').textContent = mode === 'daily' ? '▶ เริ่มรับรายวัน' : '▶ เริ่มสร้าง';
+  pollState();
+}
+
+function fmtTime(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function renderSpeedChart(arr) {
+  const maxVal = Math.max(2, ...arr);
+  $('chart-max-lbl').textContent = `max ${maxVal}/วิ`;
+  const w = 600, h = 160;
+  const pts = arr.map((v, i) => {
+    const x = (i / Math.max(1, arr.length - 1)) * w;
+    const y = h - 8 - (v / maxVal) * (h - 20);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  $('speed-line').setAttribute('points', pts);
+  $('speed-area').setAttribute('points', `0,${h} ${pts} ${w},${h}`);
+}
+
+function renderWorkerGrid(states) {
+  const grid = $('worker-grid');
+  if (grid.children.length !== states.length) {
+    grid.innerHTML = states.map(() => '<div class="w-tile"></div>').join('');
+  }
+  for (let i = 0; i < states.length; i++) {
+    grid.children[i].className = 'w-tile ' + (states[i] || 'idle');
+  }
+}
+
+async function pollState() {
+  try {
+    const endpoint = activeMode === 'daily' ? '/api/daily/state' : '/api/reroll/state';
+    const r = await fetch(endpoint);
+    const d = await r.json();
+
+    $('top-proxy-count').textContent = d.proxy_count;
+    $('nav-proxy-count').textContent = d.proxy_count;
+    $('top-ver').textContent = d.client_version || '6.2.0';
+    $('nav-ver').textContent = d.client_version || '6.2.0';
+    const accTotal = (d.accounts_total ?? 0).toLocaleString();
+    $('side-accounts-total').textContent = `${accTotal} ไฟล์`;
+    $('kpi-accounts-sub').textContent = activeMode === 'daily'
+      ? `ทั้งหมดใน accounts/: ${accTotal} ไฟล์`
+      : `ในคลัง accounts/: ${accTotal} ไฟล์ (.dat)`;
+
+    $('kpi-success').textContent = d.success_count.toLocaleString();
+    $('kpi-rate-pct').textContent = `${d.success_rate}%`;
+    $('kpi-attempts').textContent = activeMode === 'daily'
+      ? `${d.success_count}/${d.total_files || d.accounts_total || 0}`
+      : `${d.success_count}/${d.total_attempts}`;
+    $('kpi-fail').textContent = d.fail_count.toLocaleString();
+    $('kpi-retry-txt').textContent = `${d.retry_count} retry`;
+    $('kpi-speed').textContent = d.rate_per_sec.toFixed(1);
+    $('kpi-peak').textContent = `สูงสุด ${d.peak_rate.toFixed(1)}`;
+    $('kpi-elapsed').textContent = fmtTime(d.elapsed_sec);
+    const wTotal = d.workers_total || parseInt($('in-workers').value || '32', 10);
+    $('kpi-workers-lbl').textContent = `${wTotal}W`;
+    $('grid-title').textContent = `${wTotal} Workers`;
+    $('wb-total').textContent = `${wTotal} Workers`;
+    $('kpi-target-sub').textContent = activeMode === 'daily'
+      ? `รับจากคลัง ${accTotal} ไฟล์`
+      : (d.config?.target_count > 0 ? `เป้าหมาย ${d.config.target_count}` : 'ไม่จำกัดจำนวน');
+
+    const dot = $('live-dot');
+    const badge = activeMode === 'daily' ? $('nav-daily-badge') : $('nav-run-badge');
+    if (d.running) {
+      dot.className = 'dot ' + (d.paused ? 'pause' : 'on');
+      badge.textContent = d.paused ? 'PAUSED' : 'RUN';
+      badge.className = 'badge live';
+      $('kpi-status-txt').textContent = d.paused ? 'พักชั่วคราว' : 'กำลังทำงาน';
+    } else {
+      dot.className = 'dot';
+      badge.textContent = 'READY';
+      badge.className = 'badge';
+      $('kpi-status-txt').textContent = 'พร้อมทำงาน';
+    }
+
+    $('btn-start').disabled = d.running;
+    $('btn-pause').disabled = !d.running;
+    $('btn-stop').disabled = !d.running;
+    $('btn-pause').textContent = d.paused ? '▶ ทำต่อ' : '⏸ พัก';
+
+    renderSpeedChart(d.speed_60s || []);
+    const states = d.worker_states.length ? d.worker_states : Array(wTotal).fill('idle');
+    renderWorkerGrid(states);
+
+    const wc = d.worker_counts || {};
+    const denom = Math.max(1, wTotal);
+    $('cnt-work').textContent = wc.working || 0;
+    $('cnt-ok').textContent = wc.success || 0;
+    $('cnt-retry').textContent = wc.retry || 0;
+    $('cnt-fail').textContent = wc.fail || 0;
+    $('bar-work').style.width = `${((wc.working || 0) / denom) * 100}%`;
+    $('bar-ok').style.width = `${((wc.success || 0) / denom) * 100}%`;
+    $('bar-retry').style.width = `${((wc.retry || 0) / denom) * 100}%`;
+    $('bar-fail').style.width = `${((wc.fail || 0) / denom) * 100}%`;
+
+    const rec = d.recent_ids || [];
+    $('recent-count').textContent = rec.length;
+    if (rec.length) {
+      $('recent-list').innerHTML = rec.map(x => {
+        const claimTxt = x.presents_claimed !== undefined ? `✓ · รับ ${x.presents_claimed} · ` : '';
+        return `
+        <div class="id-row">
+          <span class="c-blue">${x.worker}</span>
+          <span>${x.user_code}</span>
+          <span style="color:var(--muted)">${claimTxt}เหรียญ <strong style="color:var(--amber)">${x.coins ?? 0}</strong> (+${x.ad_coins ?? 0} Ads) · เกมประจำวัน${x.daily_done ? '✓' : '-'} · GP ${x.gp ?? 0}</span>
+          <span style="color:var(--green)">${x.ts}</span>
+        </div>
+      `;
+      }).join('');
+    } else {
+      $('recent-list').innerHTML = '<div style="color:var(--muted);padding:12px 4px">ยังไม่มีรายการ — กดเริ่มทำงาน</div>';
+    }
+
+    const logs = d.logs || [];
+    $('log-count').textContent = logs.length;
+    $('log-box').innerHTML = logs.map(l => `<div class="log-line">${l}</div>`).join('');
+  } catch (e) {
+    // ignore transient poll error
+  }
+}
+
+async function startReroll() {
+  const url = activeMode === 'daily' ? '/api/daily/start' : '/api/reroll/start';
+  const payload = activeMode === 'daily'
+    ? {
+        workers: parseInt($('in-workers').value || '32', 10),
+        use_proxy: $('in-use-proxy').checked,
+        claim_presents: $('in-claim-box').checked,
+        claim_ads: $('in-claim-ads').checked,
+        play_daily: $('in-play-daily').checked,
+      }
+    : {
+        target_count: parseInt($('in-count').value || '0', 10),
+        workers: parseInt($('in-workers').value || '32', 10),
+        use_proxy: $('in-use-proxy').checked,
+        complete_tutorial: true,
+        claim_presents: $('in-claim-box').checked,
+        claim_ads: $('in-claim-ads').checked,
+        play_daily: $('in-play-daily').checked,
+        sync_to_pes_input: $('in-sync-input').checked,
+      };
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) {
+    const err = await r.json();
+    alert(err.detail || 'เริ่มทำงานไม่สำเร็จ');
+    if ((err.detail || '').includes('Proxy')) openProxyModal();
+  }
+  pollState();
+}
+
+async function pauseReroll() {
+  await fetch(activeMode === 'daily' ? '/api/daily/pause' : '/api/reroll/pause', { method: 'POST' });
+  pollState();
+}
+
+async function stopReroll() {
+  await fetch(activeMode === 'daily' ? '/api/daily/stop' : '/api/reroll/stop', { method: 'POST' });
+  pollState();
+}
+
+async function openProxyModal() {
+  $('proxy-modal').classList.add('open');
+  await loadProxiesFromServer();
+}
+function closeProxyModal() { $('proxy-modal').classList.remove('open'); }
+
+async function loadProxiesFromServer() {
+  const r = await fetch('/api/proxy');
+  const d = await r.json();
+  $('proxy-textarea').value = d.text || '';
+  $('modal-proxy-badge').textContent = `bin/proxy.txt · ${d.count} รายการ`;
+  $('proxy-hint').textContent = `กำลังใช้งาน ${d.count} รายการ จาก bin/proxy.txt`;
+}
+
+async function saveProxies() {
+  const r = await fetch('/api/proxy', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      text: $('proxy-textarea').value,
+      protocol: $('proxy-proto').value,
+    }),
+  });
+  const d = await r.json();
+  $('proxy-textarea').value = d.text;
+  $('modal-proxy-badge').textContent = `bin/proxy.txt · ${d.count} รายการ`;
+  $('proxy-hint').textContent = `บันทึกแล้ว ${d.count} รายการ`;
+  pollState();
+  closeProxyModal();
+}
+
+async function clearProxies() {
+  await fetch('/api/proxy', { method: 'DELETE' });
+  $('proxy-textarea').value = '';
+  $('modal-proxy-badge').textContent = 'bin/proxy.txt · 0 รายการ';
+  $('proxy-hint').textContent = 'ล้าง Proxy ทั้งหมดแล้ว';
+  pollState();
+}
+
+function applyWebshareCreds() {
+  const u = $('ws-user').value.trim();
+  const p = $('ws-pass').value.trim();
+  if (!u || !p) { alert('กรุณากรอก Webshare Username และ Password'); return; }
+  const lines = $('proxy-textarea').value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const updated = lines.map(line => {
+    if (line.includes('://') && line.includes('@')) {
+      const [scheme, rest] = line.split('://');
+      const host = rest.split('@').pop();
+      const userVal = host.includes('p.webshare.io') ? `${u}-rotate` : u;
+      return `${scheme}://${userVal}:${p}@${host}`;
+    }
+    const parts = line.split(':');
+    if (parts.length >= 2) return `http://${u}:${p}@${parts[0]}:${parts[1]}`;
+    return line;
+  });
+  $('proxy-textarea').value = updated.join('\n');
+  $('proxy-hint').textContent = `อัปเดต User/Pass แล้ว ${updated.length} รายการ (กด บันทึก & ใช้งานทันที เพื่อเซฟ)`;
+}
+
+function addWebshareRotate() {
+  const u = $('ws-user').value.trim();
+  const p = $('ws-pass').value.trim();
+  if (!u || !p) { alert('กรุณากรอก Webshare Username และ Password'); return; }
+  const line = `http://${u}-rotate:${p}@p.webshare.io:80`;
+  const cur = $('proxy-textarea').value.trim();
+  $('proxy-textarea').value = cur ? `${line}\n${cur}` : line;
+  $('proxy-hint').textContent = 'เพิ่ม Webshare Rotate แล้ว (กด บันทึก & ใช้งานทันที เพื่อเซฟ)';
+}
+
+async function openSettingsModal() {
+  $('settings-modal').classList.add('open');
+  const r = await fetch('/api/protocol');
+  const d = await r.json();
+  $('cfg-client-version').value = d.client_version || '';
+  $('cfg-app-hash').value = d.app_hash || '';
+}
+function closeSettingsModal() { $('settings-modal').classList.remove('open'); }
+
+async function saveProtocol() {
+  await fetch('/api/protocol', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      client_version: $('cfg-client-version').value,
+      app_hash: $('cfg-app-hash').value,
+    }),
+  });
+  closeSettingsModal();
+  pollState();
+}
+
+pollState();
+setInterval(pollState, 600);
+</script>
+</body>
+</html>
