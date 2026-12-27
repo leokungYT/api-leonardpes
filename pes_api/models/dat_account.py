@@ -102,15 +102,36 @@ def extract_coin_tag(filename: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
-def list_dat_accounts(directory: str | Path) -> List[PesDatAccount]:
-    out_dir = Path(directory)
-    if not out_dir.is_dir():
+def iter_dat_files(directory: str | Path, recursive: bool = True) -> List[Path]:
+    """Return sorted ``.dat`` file paths inside ``directory`` (recursively by default)."""
+    root = Path(directory)
+    if not root.is_dir():
         return []
+    if not recursive:
+        return sorted(
+            p for p in root.iterdir()
+            if p.is_file() and p.suffix.lower() == ".dat"
+        )
+    found: List[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not d.startswith(".") and d != "__pycache__" and not d.startswith("backup_")
+        )
+        dp = Path(dirpath)
+        for fn in sorted(filenames):
+            if fn.lower().endswith(".dat"):
+                p = dp / fn
+                if p.is_file():
+                    found.append(p)
+    return found
+
+
+def list_dat_accounts(directory: str | Path, recursive: bool = True) -> List[PesDatAccount]:
     accounts: List[PesDatAccount] = []
-    for entry in sorted(out_dir.iterdir()):
-        if entry.is_file() and entry.suffix.lower() == ".dat":
-            try:
-                accounts.append(PesDatAccount.from_file(entry))
-            except Exception:
-                continue
+    for entry in iter_dat_files(directory, recursive=recursive):
+        try:
+            accounts.append(PesDatAccount.from_file(entry))
+        except Exception:
+            continue
     return accounts

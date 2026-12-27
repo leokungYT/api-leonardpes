@@ -49,6 +49,83 @@ class ProtocolNotCapturedError(RuntimeError):
     """Raised when headless HTTP ID creation is called without a ready protocol config."""
 
 
+_GLOBAL_CONFIG_CODES = {
+    "ERR_DEFCLIENTVER",
+    "ERR_CLIENT_VERSION",
+    "ERR_APP_VERSION",
+    "ERR_VERSION",
+    "ERR_HASH",
+    "ERR_INVALID_HASH",
+    "ERR_APP_HASH",
+    "ERR_SIGN",
+    "ERR_INVALID_SIGN",
+    "ERR_MAINTENANCE",
+    "ERR_UNDER_MAINTENANCE",
+    "ERR_SERVER_MAINTENANCE",
+}
+
+_TRANSIENT_CODES = {
+    "ERR_TEMP_UNAVAILABLE",
+    "ERR_BUSY",
+    "ERR_SERVER_BUSY",
+    "ERR_TIMEOUT",
+    "ERR_TRY_AGAIN",
+    "ERR_TOO_MANY_REQUESTS",
+    "ERR_ACCESS_LIMIT",
+    "ERR_RATE_LIMIT",
+    "ERR_OVER_ACCESS",
+    "ERR_RETRY",
+}
+
+_PERMANENT_SUBSTRINGS = (
+    "BAN",
+    "SUSPEND",
+    "DELETE",
+    "WITHDRAW",
+    "TRANSFER",
+    "INHERIT",
+    "MIGRAT",
+    "NOT_FOUND",
+    "NO_USER",
+    "NOT_EXIST",
+    "UNKNOWN_USER",
+    "INVALID_USER",
+    "INVALID_ACCOUNT",
+    "AUTH",
+    "LOCKED",
+    "USER_ID",
+)
+
+
+def classify_konami_result(command: str, result: str) -> str:
+    """Classify a Konami gate ``result`` code into permanent, transient, global_config, or unknown."""
+    code = (result or "").strip().upper()
+    if not code:
+        return "transient"
+    if code in _GLOBAL_CONFIG_CODES or "MAINTENANCE" in code or "DEFCLIENTVER" in code:
+        return "global_config"
+    if (
+        code in _TRANSIENT_CODES
+        or any(tok in code for tok in ("TEMP_UNAVAILABLE", "BUSY", "TIMEOUT", "TRY_AGAIN", "TOO_MANY", "RATE_LIMIT", "IP_BAN", "IP_BLOCK", "ACCESS_LIMIT"))
+    ):
+        return "transient"
+    if any(tok in code for tok in _PERMANENT_SUBSTRINGS):
+        return "permanent_account"
+    if command in ("CMD_LOGIN", "CMD_GET_MAINMENU_INFO"):
+        return "unknown_cmd_error"
+    return "command_error"
+
+
+class PesApiError(RuntimeError):
+    """Structured error returned by a Konami PES gate command."""
+
+    def __init__(self, command: str, result: str, category: Optional[str] = None, message: Optional[str] = None) -> None:
+        self.command = command
+        self.result = result
+        self.category = category or classify_konami_result(command, result)
+        super().__init__(message or f"{command} failed: result={result!r}")
+
+
 def encrypt_pes_body(obj: Dict[str, Any], aes_key: bytes = PES_AES_KEY) -> bytes:
     """Pack ``obj`` as MessagePack -> Zstd -> AES-256-CBC (16B random IV + PKCS7)."""
     packed = msgpack.packb(obj, use_bin_type=True)
@@ -353,7 +430,8 @@ class PesHttpClient:
             )
             cur_rqid += 1
             if res.get("result") != "NOERR":
-                raise RuntimeError(f"CMD_RECV_PRESENT failed: result={res.get('result')!r}")
+                res_code = str(res.get("result") or "UNKNOWN")
+                raise PesApiError("CMD_RECV_PRESENT", res_code, "command_error")
             claimed_ids.extend(item["present_id"] for item in recv_items)
         return {"claimed_count": len(claimed_ids), "claimed_ids": claimed_ids}
 
@@ -489,7 +567,8 @@ class PesHttpClient:
         res = self._post_gate(self.config.register_path, payload)
 
         if res.get("result") != "NOERR":
-            raise RuntimeError(f"Konami CMD_CREATE_USER failed: result={res.get('result')!r}")
+            res_code = str(res.get("result") or "UNKNOWN")
+            raise PesApiError("CMD_CREATE_USER", res_code)
 
         auth_code = str(res.get("auth_code") or "").strip()
         user_code = str(res.get("user_code") or "").strip()
@@ -514,11 +593,13 @@ class PesHttpClient:
             )
             entry_res = self._post_gate("/pes22/gate/gate_CMD_SET_MYCLUB_ENTRY_INFO.php", entry_payload)
             if entry_res.get("result") != "NOERR":
-                raise RuntimeError(f"CMD_SET_MYCLUB_ENTRY_INFO failed: result={entry_res.get('result')!r}")
+                res_code = str(entry_res.get("result") or "UNKNOWN")
+                raise PesApiError("CMD_SET_MYCLUB_ENTRY_INFO", res_code)
 
             menu_res = self.get_mainmenu(user_id, session_id, auth_code, rqid=rqid + 1, is_first="YES")
             if menu_res.get("result") != "NOERR":
-                raise RuntimeError(f"CMD_GET_MAINMENU_INFO failed: result={menu_res.get('result')!r}")
+                res_code = str(menu_res.get("result") or "UNKNOWN")
+                raise PesApiError("CMD_GET_MAINMENU_INFO", res_code)
 
             cur_rqid = rqid + 2
             if play_daily:
@@ -597,43 +678,55 @@ class PesHttpClient:
             },
         )
         if login_res.get("result") != "NOERR":
-            raise RuntimeError(f"CMD_LOGIN failed: result={login_res.get('result')!r}")
+            res_code = str(login_res.get("result") or "UNKNOWN")
+            raise PesApiError("CMD_LOGIN", res_code)
 
         session_id = str(login_res.get("session_id") or "").strip()
+        if not session_id:
+            raise PesApiError("CMD_LOGIN", "EMPTY_SESSION", "unknown_cmd_error", "CMD_LOGIN returned empty session_id")
         auth_code = str(login_res.get("auth_code") or account.auth_code).strip()
+        resolved_uid = int(
+            (login_res.get("pes_user_info") or {}).get("user_id")
+            or login_res.get("user_id")
+            or account.user_id
+        )
         cur_rqid = rqid + 1
 
-        menu1 = self.get_mainmenu(account.user_id, session_id, auth_code, rqid=cur_rqid, is_first="YES")
+        menu1 = self.get_mainmenu(resolved_uid, session_id, auth_code, rqid=cur_rqid, is_first="YES")
         if menu1.get("result") != "NOERR":
-            raise RuntimeError(f"CMD_GET_MAINMENU_INFO failed: result={menu1.get('result')!r}")
+            res_code = str(menu1.get("result") or "UNKNOWN")
+            raise PesApiError("CMD_GET_MAINMENU_INFO", res_code)
         cur_rqid += 1
 
         daily_done = False
         if play_daily:
-            d_res = self.play_daily_game(account.user_id, session_id, auth_code, rqid=cur_rqid)
+            d_res = self.play_daily_game(resolved_uid, session_id, auth_code, rqid=cur_rqid)
             daily_done = bool(d_res.get("daily_done"))
             cur_rqid += 2
 
         ad_coins = 0
         if claim_ads:
-            a_res = self.claim_ad_rewards(account.user_id, session_id, auth_code, rqid=cur_rqid)
+            a_res = self.claim_ad_rewards(resolved_uid, session_id, auth_code, rqid=cur_rqid)
             ad_coins = int(a_res.get("ad_coins") or 0)
             cur_rqid += 5
 
         presents_claimed = 0
         if claim_presents:
-            p_res = self.claim_presents(account.user_id, session_id, auth_code, rqid=cur_rqid)
+            p_res = self.claim_presents(resolved_uid, session_id, auth_code, rqid=cur_rqid)
             presents_claimed = int(p_res.get("claimed_count") or 0)
             cur_rqid += 5
 
-        final_menu = self.get_mainmenu(account.user_id, session_id, auth_code, rqid=cur_rqid, is_first="NO")
-        coins = int((final_menu.get("coin_info") or {}).get("coin") or 0)
-        gp = int(final_menu.get("gp") or 0)
+        if play_daily or claim_ads or claim_presents or "coin_info" not in menu1:
+            final_menu = self.get_mainmenu(resolved_uid, session_id, auth_code, rqid=cur_rqid, is_first="NO")
+        else:
+            final_menu = menu1
+        coins = int((final_menu.get("coin_info") or menu1.get("coin_info") or {}).get("coin") or 0)
+        gp = int(final_menu.get("gp") if final_menu.get("gp") is not None else (menu1.get("gp") or 0))
 
         updated = PesDatAccount(
             auth_code=auth_code,
             user_code=account.user_code,
-            user_id=account.user_id,
+            user_id=resolved_uid,
             version=account.version,
             file_path=account.file_path,
             coin=coins,

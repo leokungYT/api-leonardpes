@@ -1,3 +1,21 @@
+from .dat_vault import (
+    DEFAULT_FAILED_DIR,
+    DEFAULT_INBOX_DIR,
+    build_vault_zip,
+    collect_valid_dat,
+    delete_vault_items,
+    get_vault_stats,
+    import_dat_items,
+    import_from_folder,
+    import_zip_bytes,
+    list_vault_items,
+    pull_from_adb,
+    quarantine_failed_dat,
+    resolve_source_dir,
+    resolve_vault_dir,
+    resolve_vault_file,
+    restore_failed_items,
+)
 from .id_creator import DEFAULT_OUTPUT_DIR, DEFAULT_PES_INPUT_DIR, IdCreationResult, PesIdCreator
 from .reroll_runner import (
     DEFAULT_PROXY_FILE,
@@ -12,6 +30,8 @@ from .reroll_runner import (
 )
 
 __all__ = [
+    "DEFAULT_FAILED_DIR",
+    "DEFAULT_INBOX_DIR",
     "DEFAULT_OUTPUT_DIR",
     "DEFAULT_PES_INPUT_DIR",
     "DEFAULT_PROXY_FILE",
@@ -21,8 +41,22 @@ __all__ = [
     "PesIdCreator",
     "RerollConfig",
     "RerollManager",
+    "build_vault_zip",
+    "collect_valid_dat",
     "count_accounts_dat",
+    "delete_vault_items",
+    "get_vault_stats",
+    "import_dat_items",
+    "import_from_folder",
+    "import_zip_bytes",
+    "list_vault_items",
     "load_proxies_text",
     "parse_proxy_lines",
+    "pull_from_adb",
+    "quarantine_failed_dat",
+    "resolve_source_dir",
+    "resolve_vault_dir",
+    "resolve_vault_file",
+    "restore_failed_items",
     "save_proxies_text",
 ]

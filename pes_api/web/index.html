@@ -281,14 +281,16 @@
     border-radius: 8px;
   }
   .ctrl-group label { color: var(--muted); font-size: 12px; }
-  .ctrl-group input[type="number"] {
-    width: 68px;
+  .ctrl-group input[type="number"], .ctrl-group select {
     background: #0b0e14;
     border: 1px solid var(--border);
     color: #fff;
     border-radius: 5px;
     padding: 3px 6px;
     font-size: 12px;
+  }
+  .ctrl-group input[type="number"] {
+    width: 68px;
   }
   .btn {
     border: 1px solid var(--border);
@@ -382,8 +384,90 @@
     background: #121620;
   }
 
+  /* Vault & Failed Filter Styles */
+  .tab-pills { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .tab-pill {
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #0d1119;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .tab-pill.active {
+    color: #fff;
+    border-color: rgba(16,185,129,.45);
+    background: rgba(16,185,129,.14);
+  }
+  .tab-pill.active-red {
+    color: #fecaca;
+    border-color: rgba(239,68,68,.5);
+    background: rgba(239,68,68,.16);
+  }
+  .vault-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .vault-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .vault-input {
+    background: #0d1119;
+    border: 1px solid var(--border);
+    color: #fff;
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .vault-table-wrap {
+    max-height: 430px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #0d1119;
+  }
+  table.vault-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  table.vault-table th, table.vault-table td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid rgba(35,42,58,.65);
+    white-space: nowrap;
+  }
+  table.vault-table th {
+    position: sticky;
+    top: 0;
+    background: #121620;
+    color: var(--muted);
+    font-weight: 600;
+    z-index: 2;
+  }
+  table.vault-table tr:hover td { background: var(--panel-2); }
+  .err-tag {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(239,68,68,.15);
+    border: 1px solid rgba(239,68,68,.4);
+    color: #fca5a5;
+    font-family: Consolas, monospace;
+    font-size: 11px;
+  }
+  .btn-sm { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
+  .c-purple { color: #a5b4fc; }
+
   @media (max-width: 1100px) {
-    .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+    .kpi-grid, .vault-kpis { grid-template-columns: repeat(2, 1fr); }
     .mid-grid, .bot-grid { grid-template-columns: 1fr; }
     .sidebar { display: none; }
     .bottom-bar { left: 0; }
@@ -400,7 +484,8 @@
   <div>
     <div class="nav-group-title">สร้าง & ฟาร์ม</div>
     <div class="nav-item active" id="nav-reroll" onclick="switchMode('reroll')"><span>Reroll (HTTP)</span><span class="badge live" id="nav-run-badge">READY</span></div>
-    <div class="nav-item" id="nav-daily" onclick="switchMode('daily')"><span>Daily (รับรายวัน)</span><span class="badge" id="nav-daily-badge">READY</span></div>
+    <div class="nav-item" id="nav-daily" onclick="switchMode('daily')"><span>Login &amp; คัด ID</span><span class="badge" id="nav-daily-badge">READY</span></div>
+    <div class="nav-item" id="nav-vault" onclick="switchMode('vault')"><span>คลังสะสม .dat</span><span class="badge" id="nav-vault-badge">0</span></div>
     <a class="nav-item" href="/docs" target="_blank"><span>Swagger API</span><span class="badge">/docs</span></a>
   </div>
   <div>
@@ -409,8 +494,16 @@
     <div class="nav-item" onclick="openSettingsModal()"><span>ตั้งค่า Protocol</span><span class="badge" id="nav-ver">6.2.0</span></div>
   </div>
   <div class="sidebar-footer">
-    <div style="font-size:11px;color:var(--muted)">ไฟล์ในคลัง accounts/:</div>
+    <div style="font-size:11px;color:var(--muted)">ใช้งานได้ (accounts/):</div>
     <div style="font-size:13px;font-weight:700;color:var(--green)" id="side-accounts-total">0 ไฟล์</div>
+    <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">
+      <span>คัดออก (failed):</span>
+      <strong style="color:var(--red)" id="side-failed-total">0</strong>
+    </div>
+    <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">
+      <span>กล่องนำเข้า (inbox):</span>
+      <strong style="color:var(--blue)" id="side-inbox-total">0</strong>
+    </div>
   </div>
 </aside>
 
@@ -427,7 +520,7 @@
     </div>
   </header>
 
-  <div class="content">
+  <div class="content" id="runner-view">
     <!-- KPI Cards -->
     <div class="kpi-grid">
       <div class="card">
@@ -441,9 +534,9 @@
         <div class="kpi-sub">ความเสถียร Proxy</div>
       </div>
       <div class="card">
-        <div class="kpi-head"><span>พลาด / Retry</span><span id="kpi-retry-txt">0 retry</span></div>
+        <div class="kpi-head"><span id="kpi-3-title">พลาด / Retry</span><span id="kpi-retry-txt">0 retry</span></div>
         <div class="kpi-val c-red" id="kpi-fail">0</div>
-        <div class="kpi-sub">สลับ IP อัตโนมัติเมื่อพลาด</div>
+        <div class="kpi-sub" id="kpi-3-sub">สลับ IP อัตโนมัติเมื่อพลาด</div>
       </div>
       <div class="card">
         <div class="kpi-head"><span>ไอดี / วิ</span><span id="kpi-peak">สูงสุด 0</span></div>
@@ -498,10 +591,19 @@
         <div class="stat-row"><span>🔵 กำลังสร้าง / ยิงคำสั่ง</span><strong id="cnt-work">0</strong></div>
         <div class="stat-row"><span>🟢 สร้างและบันทึกสำเร็จ</span><strong id="cnt-ok">0</strong></div>
         <div class="stat-row"><span>🟠 ลองใหม่ / รอเปลี่ยน Proxy</span><strong id="cnt-retry">0</strong></div>
-        <div class="stat-row"><span>🔴 พลาด / Proxy หลุด</span><strong id="cnt-fail">0</strong></div>
+        <div class="stat-row"><span>🔴 พลาด / คัดออก</span><strong id="cnt-fail">0</strong></div>
       </div>
       <div class="card">
-        <div class="card-title"><span id="recent-title">ไอดีล่าสุด</span><span class="badge" id="recent-count">0</span></div>
+        <div class="card-title">
+          <span id="recent-title">ไอดีล่าสุด</span>
+          <div style="display:flex;gap:6px;align-items:center">
+            <div class="tab-pills" id="recent-tabs" style="display:none">
+              <span class="tab-pill active" id="tab-rec-ok" onclick="setRecentTab('ok')">เข้าได้ (<span id="rec-ok-cnt">0</span>)</span>
+              <span class="tab-pill" id="tab-rec-fail" onclick="setRecentTab('failed')">🚫 คัดออก (<span id="rec-fail-cnt">0</span>)</span>
+            </div>
+            <span class="badge" id="recent-count">0</span>
+          </div>
+        </div>
         <div class="id-list" id="recent-list">
           <div style="color:var(--muted);padding:12px 4px">ยังไม่มีรายการ — กดเริ่มทำงานเพื่อสร้างไอดี</div>
         </div>
@@ -514,14 +616,117 @@
       <div class="log-box" id="log-box"></div>
     </div>
   </div>
+
+  <!-- Vault / .dat Collection View -->
+  <div class="content" id="vault-view" style="display:none">
+    <div class="vault-kpis">
+      <div class="card">
+        <div class="kpi-head"><span>ไฟล์ .dat ที่ใช้ได้</span><span class="badge live">accounts/</span></div>
+        <div class="kpi-val c-green" id="vk-accounts">0</div>
+        <div class="kpi-sub">สะสมและคัดกรองแล้ว</div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>เหรียญรวมในคลัง</span><span>Coins</span></div>
+        <div class="kpi-val c-amber" id="vk-coins">0</div>
+        <div class="kpi-sub" id="vk-max-coin">สูงสุด 0 ต่อไอดี</div>
+      </div>
+      <div class="card" style="cursor:pointer" onclick="setVaultBucket('failed')">
+        <div class="kpi-head"><span>ID ที่เข้าไม่ได้ (คัดออก)</span><span class="badge">accounts_failed/</span></div>
+        <div class="kpi-val c-red" id="vk-failed">0</div>
+        <div class="kpi-sub" id="vk-failed-sub">คลิกเพื่อดูรายการที่คัดออก</div>
+      </div>
+      <div class="card" style="cursor:pointer" onclick="setVaultBucket('inbox')">
+        <div class="kpi-head"><span>กล่องนำเข้า (รอเช็ค)</span><span class="badge">accounts_inbox/</span></div>
+        <div class="kpi-val c-blue" id="vk-inbox">0</div>
+        <div class="kpi-sub">นำเข้าพักไว้เพื่อคัด Login</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="vault-toolbar">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <input type="file" id="vault-file-input" multiple accept=".dat,.zip,.txt,.json" style="display:none" onchange="handleVaultFiles(this.files, false)" />
+          <input type="file" id="vault-folder-input" webkitdirectory directory multiple style="display:none" onchange="handleVaultFiles(this.files, true)" />
+          <div class="ctrl-group">
+            <label>เก็บเข้า:</label>
+            <select id="vault-import-target">
+              <option value="accounts">คลังหลัก (accounts/)</option>
+              <option value="inbox">กล่องรอเช็ค (accounts_inbox/)</option>
+            </select>
+          </div>
+          <button class="btn btn-green" onclick="$('vault-file-input').click()">📤 นำเข้า .dat / .zip</button>
+          <button class="btn btn-green" onclick="$('vault-folder-input').click()">📂 เลือกโฟลเดอร์ (เจาะซ้อน)</button>
+          <button class="btn" onclick="openImportModal()">📁 พิมพ์ Path โฟลเดอร์ / วาง JSON</button>
+          <button class="btn" onclick="pullFromAdb()">📱 ดึงจาก MuMu (ADB)</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button class="btn btn-amber" onclick="runVaultLoginCheck(true)">🔍 เช็ค Login &amp; คัด ID</button>
+          <button class="btn btn-blue" onclick="exportVaultZip()">📦 โหลดทั้งหมด (.zip)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="vault-toolbar" style="margin-bottom:10px">
+        <div class="tab-pills">
+          <span class="tab-pill active" id="vtab-accounts" onclick="setVaultBucket('accounts')">✅ ใช้ได้ (accounts/)</span>
+          <span class="tab-pill" id="vtab-failed" onclick="setVaultBucket('failed')">🚫 คัดออก (accounts_failed/)</span>
+          <span class="tab-pill" id="vtab-inbox" onclick="setVaultBucket('inbox')">📥 กล่องนำเข้า (accounts_inbox/)</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <input type="text" class="vault-input" id="vault-search" placeholder="ค้นหา user_code / user_id / สาเหตุ..." oninput="loadVaultItems()" style="width:210px" />
+          <input type="number" class="vault-input" id="vault-min-coin" placeholder="เหรียญ >=" oninput="loadVaultItems()" style="width:95px" />
+          <button class="btn btn-sm" onclick="loadVaultView()">↻ รีเฟรช</button>
+          <button class="btn btn-sm btn-green" id="btn-restore-all" style="display:none" onclick="restoreFailedAll()">♻️ กู้คืนทั้งหมด</button>
+          <button class="btn btn-sm btn-red" id="btn-clear-failed" style="display:none" onclick="clearBucketAll('failed')">🗑 ล้างที่คัดออกทั้งหมด</button>
+        </div>
+      </div>
+      <div class="vault-table-wrap">
+        <table class="vault-table">
+          <thead>
+            <tr>
+              <th>ไฟล์</th>
+              <th>user_code</th>
+              <th>user_id</th>
+              <th id="vault-col-extra">เหรียญ</th>
+              <th>เวลา</th>
+              <th style="text-align:right">จัดการ</th>
+            </tr>
+          </thead>
+          <tbody id="vault-tbody">
+            <tr><td colspan="6" style="color:var(--muted);text-align:center;padding:18px">กำลังโหลดข้อมูล...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-top:8px;font-size:11.5px;color:var(--muted)">
+        <span id="vault-footer-info">แสดง 0 รายการ</span>
+        <span>หมายเหตุ: รองรับการเจาะค้นหาไฟล์ .dat ในโฟลเดอร์ย่อยทั้งหมดอัตโนมัติ (เช่น accounts/xx/z/*.dat) · ID ที่เข้าไม่ได้จะถูกย้ายไป accounts_failed/</span>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- Sticky Bottom Control Bar -->
-<div class="bottom-bar">
+<div class="bottom-bar" id="bottom-bar">
   <div class="controls">
     <div class="ctrl-group">
       <label>จำนวน (0=ไม่จำกัด)</label>
       <input type="number" id="in-count" value="100" min="0" max="100000" />
+    </div>
+    <div class="ctrl-group" id="grp-source" style="display:none">
+      <label>แหล่งไฟล์</label>
+      <select id="in-source">
+        <option value="accounts">accounts/ (คลังหลัก)</option>
+        <option value="inbox">accounts_inbox/ (นำเข้าใหม่)</option>
+        <option value="pes-input">pes/input-id</option>
+      </select>
+    </div>
+    <div class="ctrl-group" id="grp-daily-preset" style="display:none">
+      <label>โหมด</label>
+      <select id="in-daily-preset" onchange="applyDailyPreset()">
+        <option value="full">Login + รับรายวัน + คัด ID</option>
+        <option value="check">เช็ค Login + คัด ID อย่างเดียว</option>
+      </select>
     </div>
     <div class="ctrl-group">
       <label>Workers</label>
@@ -529,6 +734,9 @@
     </div>
     <div class="ctrl-group">
       <label><input type="checkbox" id="in-use-proxy" checked /> ใช้ Proxy</label>
+    </div>
+    <div class="ctrl-group" id="grp-filter-invalid" style="display:none">
+      <label><input type="checkbox" id="in-filter-invalid" checked /> คัด ID เข้าไม่ได้</label>
     </div>
     <div class="ctrl-group">
       <label><input type="checkbox" id="in-sync-input" /> ส่งเข้า pes/input-id ด้วย</label>
@@ -547,6 +755,41 @@
     <button class="btn btn-green" id="btn-start" onclick="startReroll()">▶ เริ่มสร้าง</button>
     <button class="btn btn-amber" id="btn-pause" onclick="pauseReroll()" disabled>⏸ พัก</button>
     <button class="btn btn-red" id="btn-stop" onclick="stopReroll()" disabled>⏹ หยุดทำงาน</button>
+  </div>
+</div>
+
+<!-- Import Folder / Paste JSON Modal -->
+<div class="modal-backdrop" id="import-modal">
+  <div class="modal">
+    <div class="modal-header">
+      <span>📥 นำเข้า &amp; สะสมไฟล์ .dat เข้าคลัง</span>
+      <button class="btn" onclick="closeImportModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label>นำเข้าจากโฟลเดอร์ในเครื่อง (สแกนไฟล์ .dat อัตโนมัติ)</label>
+        <div style="display:flex;gap:8px">
+          <input type="text" id="imp-folder-path" placeholder="เช่น C:\path\to\dat_folder หรือ pes\input-id" />
+          <button class="btn btn-blue" onclick="submitImportFolder()">นำเข้าโฟลเดอร์</button>
+        </div>
+        <div style="display:flex;gap:14px;margin-top:6px;font-size:12px;color:var(--muted)">
+          <label><input type="checkbox" id="imp-recursive" checked /> ค้นหาในโฟลเดอร์ย่อยด้วย</label>
+          <label><input type="checkbox" id="imp-move" /> ย้ายไฟล์ออกจากต้นทาง (ลบต้นทางหลังนำเข้า)</label>
+        </div>
+      </div>
+      <div class="field">
+        <label>หรือวางข้อมูล .dat (JSON 1 บรรทัดต่อ 1 ไอดี)</label>
+        <textarea id="imp-raw-text" placeholder='{"auth_code":"...","user_code":"...","user_id":123,"version":"2.0.0"}'></textarea>
+      </div>
+      <div style="font-size:12px;color:var(--muted)" id="imp-status">ระบบจะคัดแยกไฟล์เสียไป accounts_failed/ และรวม user_code ซ้ำให้อัตโนมัติ</div>
+    </div>
+    <div class="modal-footer">
+      <span style="font-size:11px;color:var(--muted)">ปลายทาง: <strong id="imp-target-lbl">accounts/</strong></span>
+      <div style="display:flex;gap:8px">
+        <button class="btn" onclick="closeImportModal()">ปิด</button>
+        <button class="btn btn-green" onclick="submitImportRawText()">💾 นำเข้าจากข้อความที่วาง</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -634,20 +877,69 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let activeMode = 'reroll';
+let recentTab = 'ok';
+let vaultBucket = 'accounts';
+let lastSnapshot = null;
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escUri(str) {
+  return encodeURIComponent(String(str ?? '')).replace(/'/g, '%27');
+}
 
 function switchMode(mode) {
   activeMode = mode;
   $('nav-reroll').classList.toggle('active', mode === 'reroll');
   $('nav-daily').classList.toggle('active', mode === 'daily');
-  $('topbar-title').textContent = mode === 'daily'
-    ? 'จอติดตามสด · Daily รับรายวัน (จากคลัง accounts/)'
-    : 'จอติดตามสด · Reroll (Headless HTTP)';
-  $('kpi-1-title').textContent = mode === 'daily' ? 'รับรายวันสำเร็จ' : 'สร้างสำเร็จ';
-  $('recent-title').textContent = mode === 'daily' ? 'ไอดีรับรายวันล่าสุด' : 'ไอดีล่าสุด';
-  $('in-count').closest('.ctrl-group').style.display = mode === 'daily' ? 'none' : 'inline-flex';
-  $('in-sync-input').closest('.ctrl-group').style.display = mode === 'daily' ? 'none' : 'inline-flex';
-  $('btn-start').textContent = mode === 'daily' ? '▶ เริ่มรับรายวัน' : '▶ เริ่มสร้าง';
+  $('nav-vault').classList.toggle('active', mode === 'vault');
+
+  const isVault = mode === 'vault';
+  const isDaily = mode === 'daily';
+  $('runner-view').style.display = isVault ? 'none' : 'flex';
+  $('vault-view').style.display = isVault ? 'flex' : 'none';
+  $('bottom-bar').style.display = isVault ? 'none' : 'flex';
+
+  if (isVault) {
+    $('topbar-title').textContent = 'คลังสะสมไฟล์ .dat · นำเข้า คัด ID และส่งออก';
+    loadVaultView();
+  } else {
+    $('topbar-title').textContent = isDaily
+      ? 'จอติดตามสด · Login & คัด ID ที่เข้าไม่ได้ + รับรายวัน'
+      : 'จอติดตามสด · Reroll (Headless HTTP)';
+    $('kpi-1-title').textContent = isDaily ? 'เข้าได้ / สำเร็จ' : 'สร้างสำเร็จ';
+    $('kpi-3-title').textContent = isDaily ? 'คัดออก (เข้าไม่ได้)' : 'พลาด / Retry';
+    $('recent-title').textContent = isDaily ? 'ผลการตรวจล่าสุด' : 'ไอดีล่าสุด';
+    $('recent-tabs').style.display = isDaily ? 'inline-flex' : 'none';
+
+    $('in-count').closest('.ctrl-group').style.display = isDaily ? 'none' : 'inline-flex';
+    $('in-sync-input').closest('.ctrl-group').style.display = isDaily ? 'none' : 'inline-flex';
+    $('grp-source').style.display = isDaily ? 'inline-flex' : 'none';
+    $('grp-daily-preset').style.display = isDaily ? 'inline-flex' : 'none';
+    $('grp-filter-invalid').style.display = isDaily ? 'inline-flex' : 'none';
+    $('btn-start').textContent = isDaily ? '▶ เริ่ม Login & คัด ID' : '▶ เริ่มสร้าง';
+  }
   pollState();
+}
+
+function setRecentTab(tab) {
+  recentTab = tab;
+  $('tab-rec-ok').classList.toggle('active', tab === 'ok');
+  $('tab-rec-fail').classList.toggle('active-red', tab === 'failed');
+  if (lastSnapshot) renderRecentList(lastSnapshot);
+}
+
+function applyDailyPreset() {
+  const mode = $('in-daily-preset').value;
+  const full = mode === 'full';
+  $('in-claim-box').checked = full;
+  $('in-claim-ads').checked = full;
+  $('in-play-daily').checked = full;
 }
 
 function fmtTime(sec) {
@@ -679,20 +971,70 @@ function renderWorkerGrid(states) {
   }
 }
 
+function renderRecentList(d) {
+  const rec = d.recent_ids || [];
+  const recFail = d.recent_failed || [];
+  $('rec-ok-cnt').textContent = rec.length;
+  $('rec-fail-cnt').textContent = recFail.length;
+
+  if (activeMode === 'daily' && recentTab === 'failed') {
+    $('recent-count').textContent = recFail.length;
+    if (recFail.length) {
+      $('recent-list').innerHTML = recFail.map(x => `
+        <div class="id-row">
+          <span class="c-red">${esc(x.worker)}</span>
+          <span>${esc(x.user_code || x.filename)}</span>
+          <span style="color:var(--muted)"><span class="err-tag">${esc(x.reason)}</span> ${esc(x.error || '')}</span>
+          <span style="color:var(--red)">${esc(x.ts)}</span>
+        </div>
+      `).join('');
+    } else {
+      $('recent-list').innerHTML = '<div style="color:var(--muted);padding:12px 4px">ยังไม่มี ID ที่ถูกคัดออก</div>';
+    }
+    return;
+  }
+
+  $('recent-count').textContent = rec.length;
+  if (rec.length) {
+    $('recent-list').innerHTML = rec.map(x => {
+      const claimTxt = x.presents_claimed !== undefined ? `✓ · รับ ${x.presents_claimed} · ` : '';
+      return `
+      <div class="id-row">
+        <span class="c-blue">${esc(x.worker)}</span>
+        <span>${esc(x.user_code)}</span>
+        <span style="color:var(--muted)">${claimTxt}เหรียญ <strong style="color:var(--amber)">${x.coins ?? 0}</strong> (+${x.ad_coins ?? 0} Ads) · เกมประจำวัน${x.daily_done ? '✓' : '-'} · GP ${x.gp ?? 0}</span>
+        <span style="color:var(--green)">${esc(x.ts)}</span>
+      </div>
+    `;
+    }).join('');
+  } else {
+    $('recent-list').innerHTML = '<div style="color:var(--muted);padding:12px 4px">ยังไม่มีรายการ — กดเริ่มทำงาน</div>';
+  }
+}
+
 async function pollState() {
   try {
     const endpoint = activeMode === 'daily' ? '/api/daily/state' : '/api/reroll/state';
     const r = await fetch(endpoint);
     const d = await r.json();
+    lastSnapshot = d;
 
     $('top-proxy-count').textContent = d.proxy_count;
     $('nav-proxy-count').textContent = d.proxy_count;
     $('top-ver').textContent = d.client_version || '6.2.0';
     $('nav-ver').textContent = d.client_version || '6.2.0';
     const accTotal = (d.accounts_total ?? 0).toLocaleString();
+    const failTotal = (d.failed_total ?? 0).toLocaleString();
+    const inboxTotal = (d.inbox_total ?? 0).toLocaleString();
     $('side-accounts-total').textContent = `${accTotal} ไฟล์`;
+    $('side-failed-total').textContent = `${failTotal} ไฟล์`;
+    $('side-inbox-total').textContent = `${inboxTotal} ไฟล์`;
+    $('nav-vault-badge').textContent = accTotal;
+
+    if (activeMode === 'vault') return;
+
     $('kpi-accounts-sub').textContent = activeMode === 'daily'
-      ? `ทั้งหมดใน accounts/: ${accTotal} ไฟล์`
+      ? `สะสมใน accounts/: ${accTotal} ไฟล์`
       : `ในคลัง accounts/: ${accTotal} ไฟล์ (.dat)`;
 
     $('kpi-success').textContent = d.success_count.toLocaleString();
@@ -700,8 +1042,17 @@ async function pollState() {
     $('kpi-attempts').textContent = activeMode === 'daily'
       ? `${d.success_count}/${d.total_files || d.accounts_total || 0}`
       : `${d.success_count}/${d.total_attempts}`;
-    $('kpi-fail').textContent = d.fail_count.toLocaleString();
-    $('kpi-retry-txt').textContent = `${d.retry_count} retry`;
+
+    if (activeMode === 'daily') {
+      $('kpi-fail').textContent = (d.filtered_count ?? 0).toLocaleString();
+      $('kpi-retry-txt').textContent = `accounts_failed/: ${failTotal}`;
+      $('kpi-3-sub').textContent = `เน็ต/Proxyพลาด: ${d.network_fail_count ?? 0} · ${d.retry_count} retry`;
+    } else {
+      $('kpi-fail').textContent = d.fail_count.toLocaleString();
+      $('kpi-retry-txt').textContent = `${d.retry_count} retry`;
+      $('kpi-3-sub').textContent = 'สลับ IP อัตโนมัติเมื่อพลาด';
+    }
+
     $('kpi-speed').textContent = d.rate_per_sec.toFixed(1);
     $('kpi-peak').textContent = `สูงสุด ${d.peak_rate.toFixed(1)}`;
     $('kpi-elapsed').textContent = fmtTime(d.elapsed_sec);
@@ -710,7 +1061,7 @@ async function pollState() {
     $('grid-title').textContent = `${wTotal} Workers`;
     $('wb-total').textContent = `${wTotal} Workers`;
     $('kpi-target-sub').textContent = activeMode === 'daily'
-      ? `รับจากคลัง ${accTotal} ไฟล์`
+      ? `แหล่ง: ${d.config?.source || 'accounts'} (${d.total_files || 0} ไฟล์)`
       : (d.config?.target_count > 0 ? `เป้าหมาย ${d.config.target_count}` : 'ไม่จำกัดจำนวน');
 
     const dot = $('live-dot');
@@ -747,27 +1098,11 @@ async function pollState() {
     $('bar-retry').style.width = `${((wc.retry || 0) / denom) * 100}%`;
     $('bar-fail').style.width = `${((wc.fail || 0) / denom) * 100}%`;
 
-    const rec = d.recent_ids || [];
-    $('recent-count').textContent = rec.length;
-    if (rec.length) {
-      $('recent-list').innerHTML = rec.map(x => {
-        const claimTxt = x.presents_claimed !== undefined ? `✓ · รับ ${x.presents_claimed} · ` : '';
-        return `
-        <div class="id-row">
-          <span class="c-blue">${x.worker}</span>
-          <span>${x.user_code}</span>
-          <span style="color:var(--muted)">${claimTxt}เหรียญ <strong style="color:var(--amber)">${x.coins ?? 0}</strong> (+${x.ad_coins ?? 0} Ads) · เกมประจำวัน${x.daily_done ? '✓' : '-'} · GP ${x.gp ?? 0}</span>
-          <span style="color:var(--green)">${x.ts}</span>
-        </div>
-      `;
-      }).join('');
-    } else {
-      $('recent-list').innerHTML = '<div style="color:var(--muted);padding:12px 4px">ยังไม่มีรายการ — กดเริ่มทำงาน</div>';
-    }
+    renderRecentList(d);
 
     const logs = d.logs || [];
     $('log-count').textContent = logs.length;
-    $('log-box').innerHTML = logs.map(l => `<div class="log-line">${l}</div>`).join('');
+    $('log-box').innerHTML = logs.map(l => `<div class="log-line">${esc(l)}</div>`).join('');
   } catch (e) {
     // ignore transient poll error
   }
@@ -782,6 +1117,8 @@ async function startReroll() {
         claim_presents: $('in-claim-box').checked,
         claim_ads: $('in-claim-ads').checked,
         play_daily: $('in-play-daily').checked,
+        filter_invalid: $('in-filter-invalid').checked,
+        source: $('in-source').value || 'accounts',
       }
     : {
         target_count: parseInt($('in-count').value || '0', 10),
@@ -814,6 +1151,265 @@ async function pauseReroll() {
 async function stopReroll() {
   await fetch(activeMode === 'daily' ? '/api/daily/stop' : '/api/reroll/stop', { method: 'POST' });
   pollState();
+}
+
+/* Vault & .dat Collection Management */
+async function loadVaultView() {
+  await Promise.all([loadVaultStats(), loadVaultItems()]);
+}
+
+async function loadVaultStats() {
+  try {
+    const r = await fetch('/api/vault/stats');
+    const s = await r.json();
+    $('vk-accounts').textContent = (s.accounts_total ?? 0).toLocaleString();
+    $('vk-coins').textContent = (s.accounts_coins ?? 0).toLocaleString();
+    $('vk-max-coin').textContent = `สูงสุด ${(s.accounts_max_coin ?? 0).toLocaleString()} ต่อไอดี`;
+    $('vk-failed').textContent = (s.failed_total ?? 0).toLocaleString();
+    $('vk-inbox').textContent = (s.inbox_total ?? 0).toLocaleString();
+
+    const reasons = Object.entries(s.failed_reasons || {}).map(([k, v]) => `${k}: ${v}`).slice(0, 3);
+    $('vk-failed-sub').textContent = reasons.length ? reasons.join(' · ') : 'ไม่มีรายการที่ถูกคัดออก';
+
+    $('side-accounts-total').textContent = `${(s.accounts_total ?? 0).toLocaleString()} ไฟล์`;
+    $('side-failed-total').textContent = `${(s.failed_total ?? 0).toLocaleString()} ไฟล์`;
+    $('side-inbox-total').textContent = `${(s.inbox_total ?? 0).toLocaleString()} ไฟล์`;
+    $('nav-vault-badge').textContent = (s.accounts_total ?? 0).toLocaleString();
+  } catch (e) {}
+}
+
+function setVaultBucket(bucket) {
+  vaultBucket = bucket;
+  $('vtab-accounts').className = 'tab-pill' + (bucket === 'accounts' ? ' active' : '');
+  $('vtab-failed').className = 'tab-pill' + (bucket === 'failed' ? ' active-red' : '');
+  $('vtab-inbox').className = 'tab-pill' + (bucket === 'inbox' ? ' active' : '');
+
+  const isFailed = bucket === 'failed';
+  $('btn-restore-all').style.display = isFailed ? 'inline-flex' : 'none';
+  $('btn-clear-failed').style.display = isFailed ? 'inline-flex' : 'none';
+  $('vault-col-extra').textContent = isFailed ? 'สาเหตุที่คัดออก' : 'เหรียญ';
+  loadVaultItems();
+}
+
+async function loadVaultItems() {
+  try {
+    const q = encodeURIComponent($('vault-search').value.trim());
+    const minC = $('vault-min-coin').value.trim();
+    let url = `/api/vault/items?bucket=${encodeURIComponent(vaultBucket)}&search=${q}&limit=200`;
+    if (minC !== '') url += `&min_coin=${encodeURIComponent(minC)}`;
+    const r = await fetch(url);
+    const d = await r.json();
+    const items = d.items || [];
+    $('vault-footer-info').textContent = `แสดง ${items.length} จาก ${d.filtered_total ?? 0} รายการ (ทั้งหมด ${d.total_files ?? 0} ไฟล์ใน ${vaultBucket})`;
+
+    if (!items.length) {
+      $('vault-tbody').innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center;padding:18px">ไม่มีไฟล์ .dat ในหมวดนี้</td></tr>';
+      return;
+    }
+
+    $('vault-tbody').innerHTML = items.map(it => {
+      const extraCol = vaultBucket === 'failed'
+        ? `<span class="err-tag">${esc(it.reason_code || 'LOGIN_FAILED')}</span> <span style="color:var(--muted);font-size:11px">${esc((it.error_detail || '').slice(0, 48))}</span>`
+        : `<strong class="c-amber">${it.coin ?? '-'}</strong>${it.corrupt ? ' <span class="err-tag">BAD_FILE</span>' : ''}`;
+      const restoreBtn = vaultBucket === 'failed' && !it.corrupt
+        ? `<button class="btn btn-sm btn-green" onclick="restoreSingleFailed('${escUri(it.filename)}')">♻️ กู้คืน</button>`
+        : '';
+      return `
+        <tr>
+          <td style="font-family:Consolas,monospace">${esc(it.filename)}</td>
+          <td class="c-blue" style="font-family:Consolas,monospace">${esc(it.user_code || '-')}</td>
+          <td style="font-family:Consolas,monospace;color:var(--muted)">${it.user_id || '-'}</td>
+          <td>${extraCol}</td>
+          <td style="color:var(--muted)">${esc(it.failed_at || it.ts || '')}</td>
+          <td style="text-align:right">
+            <div style="display:inline-flex;gap:5px">
+              <a class="btn btn-sm" style="text-decoration:none" href="/api/vault/download/${escUri(vaultBucket)}/${escUri(it.filename)}">⬇ โหลด</a>
+              ${restoreBtn}
+              <button class="btn btn-sm btn-red" onclick="deleteVaultFile('${escUri(it.filename)}')">🗑</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  } catch (e) {
+    $('vault-tbody').innerHTML = '<tr><td colspan="6" style="color:var(--red);text-align:center;padding:18px">โหลดข้อมูลไม่สำเร็จ</td></tr>';
+  }
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function handleVaultFiles(fileList, folderOnly = false) {
+  if (!fileList || !fileList.length) return;
+  const targetBucket = $('vault-import-target').value || 'accounts';
+  const datItems = [];
+  let zipResults = [];
+
+  for (const file of fileList) {
+    const low = file.name.toLowerCase();
+    if (folderOnly && !low.endsWith('.dat') && !low.endsWith('.zip')) continue;
+    const buf = await file.arrayBuffer();
+    if (low.endsWith('.zip')) {
+      const zr = await fetch(`/api/vault/import-zip?target_bucket=${encodeURIComponent(targetBucket)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: buf,
+      });
+      if (zr.ok) zipResults.push(await zr.json());
+    } else {
+      datItems.push({ filename: file.name, content_b64: arrayBufferToBase64(buf) });
+    }
+  }
+
+  let totalImported = zipResults.reduce((a, b) => a + (b.imported || 0), 0);
+  let totalUpdated = zipResults.reduce((a, b) => a + (b.updated || 0), 0);
+  let totalInvalid = zipResults.reduce((a, b) => a + (b.invalid || 0), 0);
+
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < datItems.length; i += CHUNK_SIZE) {
+    const batch = datItems.slice(i, i + CHUNK_SIZE);
+    const r = await fetch('/api/vault/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: batch, target_bucket: targetBucket }),
+    });
+    const d = await r.json();
+    if (!r.ok) {
+      alert(d.detail || 'นำเข้าไฟล์ไม่สำเร็จ');
+      return;
+    }
+    totalImported += d.imported || 0;
+    totalUpdated += d.updated || 0;
+    totalInvalid += d.invalid || 0;
+  }
+
+  $('vault-file-input').value = '';
+  $('vault-folder-input').value = '';
+  alert(`นำเข้าเสร็จสิ้น (${datItems.length} .dat): เพิ่มใหม่ ${totalImported} · อัปเดตซ้ำ ${totalUpdated} · ไฟล์เสียคัดไป failed ${totalInvalid}`);
+  setVaultBucket(targetBucket);
+  await loadVaultStats();
+}
+
+function openImportModal() {
+  $('imp-target-lbl').textContent = ($('vault-import-target').value || 'accounts') + '/';
+  $('import-modal').classList.add('open');
+}
+function closeImportModal() { $('import-modal').classList.remove('open'); }
+
+async function submitImportFolder() {
+  const folder = $('imp-folder-path').value.trim();
+  if (!folder) { alert('กรุณากรอก Path โฟลเดอร์'); return; }
+  const targetBucket = $('vault-import-target').value || 'accounts';
+  const r = await fetch('/api/vault/import-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      folder_path: folder,
+      target_bucket: targetBucket,
+      recursive: $('imp-recursive').checked,
+      move_files: $('imp-move').checked,
+    }),
+  });
+  const d = await r.json();
+  if (!r.ok) { $('imp-status').textContent = d.detail || 'นำเข้าไม่สำเร็จ'; return; }
+  $('imp-status').textContent = `สแกน ${d.scanned_files} ไฟล์ -> เพิ่มใหม่ ${d.imported} · อัปเดต ${d.updated} · ไฟล์เสีย ${d.invalid}`;
+  await loadVaultView();
+}
+
+async function submitImportRawText() {
+  const raw = $('imp-raw-text').value.trim();
+  if (!raw) { alert('กรุณาวางข้อมูล .dat JSON'); return; }
+  const targetBucket = $('vault-import-target').value || 'accounts';
+  const r = await fetch('/api/vault/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ raw_text: raw, target_bucket: targetBucket }),
+  });
+  const d = await r.json();
+  if (!r.ok) { $('imp-status').textContent = d.detail || 'นำเข้าไม่สำเร็จ'; return; }
+  $('imp-raw-text').value = '';
+  $('imp-status').textContent = `นำเข้าจากข้อความแล้ว: เพิ่มใหม่ ${d.imported} · อัปเดต ${d.updated} · ไฟล์เสีย ${d.invalid}`;
+  await loadVaultView();
+}
+
+async function pullFromAdb() {
+  const targetBucket = $('vault-import-target').value || 'accounts';
+  const r = await fetch('/api/vault/pull-adb', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target_bucket: targetBucket }),
+  });
+  const d = await r.json();
+  if (!r.ok) { alert(d.detail || 'ดึงไฟล์จาก MuMu ไม่สำเร็จ'); return; }
+  alert(`ดึงจาก MuMu เสร็จสิ้น: เพิ่มใหม่ ${d.imported} · อัปเดต ${d.updated}`);
+  await loadVaultView();
+}
+
+async function runVaultLoginCheck(loginOnly) {
+  const src = vaultBucket === 'inbox' ? 'inbox' : 'accounts';
+  $('in-source').value = src;
+  $('in-daily-preset').value = loginOnly ? 'check' : 'full';
+  applyDailyPreset();
+  $('in-filter-invalid').checked = true;
+  switchMode('daily');
+  await startReroll();
+}
+
+function exportVaultZip() {
+  const q = encodeURIComponent($('vault-search').value.trim());
+  const minC = $('vault-min-coin').value.trim();
+  let url = `/api/vault/export-zip?bucket=${encodeURIComponent(vaultBucket)}&search=${q}`;
+  if (minC !== '') url += `&min_coin=${encodeURIComponent(minC)}`;
+  window.location.href = url;
+}
+
+async function restoreSingleFailed(encodedName) {
+  const fname = decodeURIComponent(encodedName);
+  const r = await fetch('/api/vault/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filenames: [fname], target_bucket: 'accounts' }),
+  });
+  if (r.ok) await loadVaultView();
+}
+
+async function restoreFailedAll() {
+  if (!confirm('กู้คืนไฟล์ที่อ่านได้ทั้งหมดจาก accounts_failed/ กลับเข้าคลัง accounts/ ?')) return;
+  const r = await fetch('/api/vault/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target_bucket: 'accounts' }),
+  });
+  const d = await r.json();
+  alert(`กู้คืนแล้ว ${d.restored || 0} ไฟล์ (ไฟล์เสียที่อ่านไม่ได้ ${d.unparseable || 0} ไฟล์)`);
+  await loadVaultView();
+}
+
+async function deleteVaultFile(encodedName) {
+  const fname = decodeURIComponent(encodedName);
+  const r = await fetch('/api/vault/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bucket: vaultBucket, filenames: [fname] }),
+  });
+  if (r.ok) await loadVaultView();
+}
+
+async function clearBucketAll(bucket) {
+  if (!confirm(`ลบไฟล์ทั้งหมดใน ${bucket} ถาวรใช่หรือไม่?`)) return;
+  const r = await fetch('/api/vault/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bucket, delete_all: true }),
+  });
+  if (r.ok) await loadVaultView();
 }
 
 async function openProxyModal() {

@@ -11,17 +11,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
-from ..client.pes_http import PesHttpClient, ProtocolConfig
-from ..models.dat_account import PesDatAccount
+from ..client.pes_http import PesApiError, PesHttpClient, ProtocolConfig
+from ..models.dat_account import PesDatAccount, iter_dat_files
+from .dat_vault import (
+    DEFAULT_FAILED_DIR,
+    DEFAULT_INBOX_DIR,
+    build_user_code_index,
+    collect_valid_dat,
+    quarantine_failed_dat,
+    resolve_source_dir,
+)
 from .id_creator import DEFAULT_OUTPUT_DIR, DEFAULT_PES_INPUT_DIR, PesIdCreator
 
 DEFAULT_PROXY_FILE = Path(__file__).resolve().parents[2] / "bin" / "proxy.txt"
 
 
-def count_accounts_dat(directory: Path = DEFAULT_OUTPUT_DIR) -> int:
-    if not directory.is_dir():
-        return 0
-    return sum(1 for p in directory.iterdir() if p.is_file() and p.suffix.lower() == ".dat")
+def count_accounts_dat(directory: Optional[Path] = None) -> int:
+    directory = directory or DEFAULT_OUTPUT_DIR
+    return len(iter_dat_files(directory, recursive=True))
 
 
 def normalize_proxy_line(line: str, default_protocol: str = "http") -> str:
@@ -38,7 +45,8 @@ def normalize_proxy_line(line: str, default_protocol: str = "http") -> str:
     return f"{proto}://{raw}"
 
 
-def load_proxies_text(path: Path = DEFAULT_PROXY_FILE) -> str:
+def load_proxies_text(path: Optional[Path] = None) -> str:
+    path = path or DEFAULT_PROXY_FILE
     if not path.is_file():
         return ""
     return path.read_text(encoding="utf-8", errors="replace")
@@ -53,7 +61,8 @@ def parse_proxy_lines(text: str, default_protocol: str = "http") -> List[str]:
     return out
 
 
-def save_proxies_text(text: str, default_protocol: str = "http", path: Path = DEFAULT_PROXY_FILE) -> List[str]:
+def save_proxies_text(text: str, default_protocol: str = "http", path: Optional[Path] = None) -> List[str]:
+    path = path or DEFAULT_PROXY_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     proxies = parse_proxy_lines(text, default_protocol=default_protocol)
     path.write_text("\n".join(proxies) + ("\n" if proxies else ""), encoding="utf-8")
@@ -347,12 +356,16 @@ class DailyConfig:
     claim_presents: bool = True
     claim_ads: bool = True
     play_daily: bool = True
+    filter_invalid: bool = True
+    filter_unknown_login_errors: bool = True
+    source: str = "accounts"
+    move_from_source: Optional[bool] = None
     max_retries: int = 6
     timeout_sec: int = 12
 
 
 class DailyManager:
-    """Thread-safe controller for claiming daily login/ads/sugoroku on existing ``accounts/*.dat``."""
+    """Thread-safe controller for login verification, failed-ID filtering, daily claims, and ``.dat`` collection."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -368,11 +381,15 @@ class DailyManager:
         self.total_files: int = 0
         self.success_count: int = 0
         self.fail_count: int = 0
+        self.filtered_count: int = 0
+        self.network_fail_count: int = 0
+        self.total_coins_collected: int = 0
         self.retry_count: int = 0
         self.peak_rate: float = 0.0
 
         self.worker_states: Dict[int, str] = {}
         self.recent_ids: Deque[Dict[str, Any]] = deque(maxlen=50)
+        self.recent_failed: Deque[Dict[str, Any]] = deque(maxlen=50)
         self.logs: Deque[str] = deque(maxlen=200)
         self._sec_buckets: Dict[int, int] = {}
         self._proxy_cooldown: Dict[str, float] = {}
@@ -395,15 +412,14 @@ class DailyManager:
                 raise ValueError("protocol.json is not configured")
             if proxies:
                 random.shuffle(proxies)
-            if proxies:
-                random.shuffle(proxies)
 
+            src_dir = resolve_source_dir(cfg.source)
             dat_files = sorted(
-                (p for p in DEFAULT_OUTPUT_DIR.iterdir() if p.is_file() and p.suffix.lower() == ".dat"),
+                iter_dat_files(src_dir, recursive=True),
                 key=lambda p: p.stat().st_mtime,
-            ) if DEFAULT_OUTPUT_DIR.is_dir() else []
+            ) if src_dir.is_dir() else []
             if not dat_files:
-                raise ValueError(f"ไม่พบไฟล์ .dat ใน {DEFAULT_OUTPUT_DIR}")
+                raise ValueError(f"ไม่พบไฟล์ .dat ใน {src_dir}")
 
             self._stop_event.clear()
             self._pause_event.set()
@@ -414,9 +430,13 @@ class DailyManager:
             self.total_files = len(dat_files)
             self.success_count = 0
             self.fail_count = 0
+            self.filtered_count = 0
+            self.network_fail_count = 0
+            self.total_coins_collected = 0
             self.retry_count = 0
             self.peak_rate = 0.0
             self.recent_ids.clear()
+            self.recent_failed.clear()
             self.logs.clear()
             self._sec_buckets.clear()
             self._proxy_cooldown.clear()
@@ -424,8 +444,11 @@ class DailyManager:
             w_count = max(1, min(256, cfg.workers))
             self.worker_states = {i: "idle" for i in range(w_count)}
 
-        self._log(f"เริ่มรับรายวัน: {len(dat_files)} ไฟล์, workers={w_count}, proxies={len(proxies)}")
-        self._thread = threading.Thread(target=self._run_loop, args=(cfg, dat_files, proxies), daemon=True)
+        filter_lbl = "คัดออกอัตโนมัติ" if cfg.filter_invalid else "ปิดการคัดออก"
+        self._log(
+            f"เริ่ม Login & คัดไอดี: {len(dat_files)} ไฟล์ จาก {cfg.source} · {filter_lbl} · workers={w_count}, proxies={len(proxies)}"
+        )
+        self._thread = threading.Thread(target=self._run_loop, args=(cfg, dat_files, proxies, src_dir), daemon=True)
         self._thread.start()
 
     def pause_toggle(self) -> bool:
@@ -450,10 +473,20 @@ class DailyManager:
             self._pause_event.set()
             self._log("กำลังหยุดการทำงาน...")
 
-    def _run_loop(self, cfg: DailyConfig, dat_files: List[Path], proxies: List[str]) -> None:
+    def _run_loop(self, cfg: DailyConfig, dat_files: List[Path], proxies: List[str], src_dir: Optional[Path] = None) -> None:
         w_count = max(1, min(256, cfg.workers))
         file_idx = 0
         idx_lock = threading.Lock()
+        vault_lock = threading.Lock()
+        active_codes: set[str] = set()
+        DEFAULT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        existing_index = build_user_code_index(DEFAULT_OUTPUT_DIR)
+        should_remove_source = (
+            cfg.move_from_source
+            if cfg.move_from_source is not None
+            else (cfg.source or "accounts").strip().lower() in ("accounts", "inbox")
+        )
+        prune_root = src_dir if should_remove_source else None
 
         def _claim_file() -> Optional[Path]:
             nonlocal file_idx
@@ -477,6 +510,38 @@ class DailyManager:
                         return p
                 return min(proxies, key=lambda p: self._proxy_cooldown.get(p, 0.0))
 
+        def _record_quarantine(
+            reason_code: str,
+            error_detail: str,
+            fp: Path,
+            acc: Optional[PesDatAccount],
+            worker_id: int,
+        ) -> None:
+            quarantine_failed_dat(
+                reason_code=reason_code,
+                error_detail=error_detail,
+                source_path=fp,
+                account=acc,
+                failed_dir=DEFAULT_FAILED_DIR,
+                source_bucket=cfg.source,
+                remove_source=should_remove_source,
+                source_root=prune_root,
+            )
+            label = acc.user_code if acc else fp.name
+            with self._lock:
+                self.fail_count += 1
+                self.filtered_count += 1
+                self.worker_states[worker_id] = "fail"
+                self.recent_failed.appendleft({
+                    "worker": f"W{worker_id + 1}",
+                    "user_code": acc.user_code if acc else fp.stem,
+                    "filename": fp.name,
+                    "reason": reason_code,
+                    "error": error_detail[:120],
+                    "ts": time.strftime("%H:%M:%S"),
+                })
+            self._log(f"[W{worker_id + 1}] คัดออก {label} ({reason_code}) -> accounts_failed/")
+
         def _worker_fn(worker_id: int) -> None:
             while not self._stop_event.is_set():
                 self._pause_event.wait()
@@ -486,20 +551,36 @@ class DailyManager:
                 if fp is None:
                     break
 
+                if not fp.is_file():
+                    continue
+
                 with self._lock:
                     self.worker_states[worker_id] = "working"
 
                 try:
                     acc = PesDatAccount.from_file(fp)
-                except Exception as exc:
-                    with self._lock:
-                        self.fail_count += 1
-                        self.worker_states[worker_id] = "fail"
-                    self._log(f"[W{worker_id + 1}] BAD FILE {fp.name}: {exc}")
+                except FileNotFoundError:
                     continue
+                except Exception as exc:
+                    if cfg.filter_invalid:
+                        _record_quarantine("BAD_FILE", str(exc), fp, None, worker_id)
+                    else:
+                        with self._lock:
+                            self.fail_count += 1
+                            self.network_fail_count += 1
+                            self.worker_states[worker_id] = "fail"
+                        self._log(f"[W{worker_id + 1}] BAD FILE {fp.name}: {exc}")
+                    continue
+
+                with idx_lock:
+                    if acc.user_code in active_codes:
+                        continue
+                    active_codes.add(acc.user_code)
 
                 ok = False
                 last_err = ""
+                permanent_reason = ""
+                unknown_cmd_hits = 0
                 attempts = max(1, cfg.max_retries if proxies else 1)
                 for attempt in range(attempts):
                     if self._stop_event.is_set():
@@ -515,12 +596,17 @@ class DailyManager:
                             play_daily=cfg.play_daily,
                         )
                         updated: PesDatAccount = res["account"]
-                        new_path = updated.save(DEFAULT_OUTPUT_DIR)
-                        if Path(new_path).resolve() != fp.resolve() and fp.exists():
-                            try:
-                                fp.unlink()
-                            except OSError:
-                                pass
+                        with vault_lock:
+                            stale = existing_index.get(updated.user_code)
+                            new_path = collect_valid_dat(
+                                updated,
+                                target_dir=DEFAULT_OUTPUT_DIR,
+                                source_path=fp,
+                                remove_source=should_remove_source,
+                                stale_paths=stale,
+                                source_root=prune_root,
+                            )
+                            existing_index[updated.user_code] = [new_path]
 
                         now_sec = int(time.time())
                         coins = res["coins"]
@@ -530,6 +616,7 @@ class DailyManager:
                         daily_done = res["daily_done"]
                         with self._lock:
                             self.success_count += 1
+                            self.total_coins_collected += int(coins or 0)
                             self.worker_states[worker_id] = "success"
                             self._sec_buckets[now_sec] = self._sec_buckets.get(now_sec, 0) + 1
                             self.recent_ids.appendleft({
@@ -547,23 +634,54 @@ class DailyManager:
                         )
                         ok = True
                         break
-                    except Exception as exc:
+                    except PesApiError as exc:
                         last_err = str(exc)
-                        if "ERR_BANNED" in last_err:
+                        if exc.category == "permanent_account":
+                            permanent_reason = exc.result
                             break
+                        if exc.category == "global_config":
+                            break
+                        if exc.category == "command_error":
+                            # CMD_LOGIN already succeeded; avoid quarantining valid accounts
+                            break
+                        if exc.category == "unknown_cmd_error":
+                            unknown_cmd_hits += 1
+                            if (
+                                cfg.filter_unknown_login_errors
+                                and exc.command == "CMD_LOGIN"
+                                and (unknown_cmd_hits >= 2 or not proxies)
+                            ):
+                                permanent_reason = exc.result
+                                break
+
                         if proxy and "p.webshare.io" not in proxy:
                             with idx_lock:
-                                self._proxy_cooldown[proxy] = time.time() + (180 if "ERR_TEMP_UNAVAILABLE" in last_err else 20)
+                                self._proxy_cooldown[proxy] = time.time() + (
+                                    180 if "ERR_TEMP_UNAVAILABLE" in last_err else 20
+                                )
+                        if attempt + 1 < attempts:
+                            with self._lock:
+                                self.retry_count += 1
+                                self.worker_states[worker_id] = "retry"
+                    except Exception as exc:
+                        last_err = str(exc)
+                        if proxy and "p.webshare.io" not in proxy:
+                            with idx_lock:
+                                self._proxy_cooldown[proxy] = time.time() + 20
                         if attempt + 1 < attempts:
                             with self._lock:
                                 self.retry_count += 1
                                 self.worker_states[worker_id] = "retry"
 
                 if not ok and not self._stop_event.is_set():
-                    with self._lock:
-                        self.fail_count += 1
-                        self.worker_states[worker_id] = "fail"
-                    self._log(f"[W{worker_id + 1}] FAIL {acc.user_code}: {last_err[:100]}")
+                    if permanent_reason and cfg.filter_invalid:
+                        _record_quarantine(permanent_reason, last_err, fp, acc, worker_id)
+                    else:
+                        with self._lock:
+                            self.fail_count += 1
+                            self.network_fail_count += 1
+                            self.worker_states[worker_id] = "fail"
+                        self._log(f"[W{worker_id + 1}] FAIL {acc.user_code}: {last_err[:100]}")
 
             with self._lock:
                 if not self.running:
@@ -581,7 +699,9 @@ class DailyManager:
                 for k in list(self.worker_states.keys()):
                     if self.worker_states[k] == "working":
                         self.worker_states[k] = "idle"
-            self._log(f"จบรับรายวัน: สำเร็จ {self.success_count} | พลาด {self.fail_count}")
+            self._log(
+                f"จบ Login: เข้าได้ {self.success_count} | คัดออก {self.filtered_count} | เน็ต/Proxyพลาด {self.network_fail_count}"
+            )
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
@@ -604,6 +724,9 @@ class DailyManager:
                 "total_files": self.total_files,
                 "success_count": self.success_count,
                 "fail_count": self.fail_count,
+                "filtered_count": self.filtered_count,
+                "network_fail_count": self.network_fail_count,
+                "total_coins_collected": self.total_coins_collected,
                 "retry_count": self.retry_count,
                 "total_attempts": total_attempts,
                 "success_rate": success_rate,
@@ -614,6 +737,7 @@ class DailyManager:
                 "worker_counts": counts,
                 "worker_states": [self.worker_states[i] for i in sorted(self.worker_states.keys())],
                 "recent_ids": list(self.recent_ids),
+                "recent_failed": list(self.recent_failed),
                 "logs": list(self.logs)[:60],
                 "config": {
                     "workers": self.config.workers,
@@ -621,5 +745,7 @@ class DailyManager:
                     "claim_presents": self.config.claim_presents,
                     "claim_ads": self.config.claim_ads,
                     "play_daily": self.config.play_daily,
+                    "filter_invalid": self.config.filter_invalid,
+                    "source": self.config.source,
                 },
             }

@@ -2,16 +2,33 @@
 """FastAPI HTTP server for creating and managing PES IDs (``.dat`` accounts)."""
 from __future__ import annotations
 
+import base64
+import time
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .adb_bridge import PesAdbBridge
 from .client.pes_http import ProtocolConfig, ProtocolNotCapturedError, import_capture_to_protocol
+from .flows.dat_vault import (
+    DEFAULT_FAILED_DIR,
+    DEFAULT_INBOX_DIR,
+    build_vault_zip,
+    delete_vault_items,
+    get_vault_stats,
+    import_dat_items,
+    import_from_folder,
+    import_zip_bytes,
+    list_vault_items,
+    pull_from_adb,
+    resolve_vault_dir,
+    resolve_vault_file,
+    restore_failed_items,
+)
 from .flows.id_creator import DEFAULT_OUTPUT_DIR, DEFAULT_PES_INPUT_DIR, PesIdCreator
 from .flows.reroll_runner import (
     DEFAULT_PROXY_FILE,
@@ -99,6 +116,8 @@ def reroll_state():
     snap["proxy_count"] = len(proxies)
     snap["client_version"] = proto.client_version
     snap["accounts_total"] = count_accounts_dat()
+    snap["failed_total"] = count_accounts_dat(DEFAULT_FAILED_DIR)
+    snap["inbox_total"] = count_accounts_dat(DEFAULT_INBOX_DIR)
     return snap
 
 
@@ -108,6 +127,10 @@ class DailyStartRequest(BaseModel):
     claim_presents: bool = Field(default=True)
     claim_ads: bool = Field(default=True)
     play_daily: bool = Field(default=True)
+    filter_invalid: bool = Field(default=True)
+    filter_unknown_login_errors: bool = Field(default=True)
+    source: str = Field(default="accounts")
+    move_from_source: Optional[bool] = Field(default=None)
     timeout_sec: int = Field(default=12, ge=3, le=60)
 
 
@@ -119,6 +142,8 @@ def daily_state():
     snap["proxy_count"] = len(proxies)
     snap["client_version"] = proto.client_version
     snap["accounts_total"] = count_accounts_dat()
+    snap["failed_total"] = count_accounts_dat(DEFAULT_FAILED_DIR)
+    snap["inbox_total"] = count_accounts_dat(DEFAULT_INBOX_DIR)
     return snap
 
 
@@ -132,6 +157,10 @@ def daily_start(req: DailyStartRequest):
                 claim_presents=req.claim_presents,
                 claim_ads=req.claim_ads,
                 play_daily=req.play_daily,
+                filter_invalid=req.filter_invalid,
+                filter_unknown_login_errors=req.filter_unknown_login_errors,
+                source=req.source,
+                move_from_source=req.move_from_source,
                 timeout_sec=req.timeout_sec,
             )
         )
@@ -239,6 +268,191 @@ def update_protocol(req: ProtocolUpdateRequest):
     return {"status": "updated", "client_version": cfg.client_version, "app_hash": cfg.app_hash}
 
 
+class VaultImportItem(BaseModel):
+    filename: str = Field(default="imported.dat")
+    content_b64: Optional[str] = Field(default=None)
+    text: Optional[str] = Field(default=None)
+
+
+class VaultImportRequest(BaseModel):
+    items: List[VaultImportItem] = Field(default_factory=list)
+    raw_text: str = Field(default="")
+    target_bucket: str = Field(default="accounts")
+    deduplicate: bool = Field(default=True)
+    route_corrupt_to_failed: bool = Field(default=True)
+
+
+class VaultImportFolderRequest(BaseModel):
+    folder_path: str = Field(..., min_length=1)
+    target_bucket: str = Field(default="accounts")
+    recursive: bool = Field(default=True)
+    move_files: bool = Field(default=False)
+
+
+class VaultPullAdbRequest(BaseModel):
+    serials: Optional[List[str]] = Field(default=None)
+    target_bucket: str = Field(default="accounts")
+
+
+class VaultRestoreRequest(BaseModel):
+    filenames: Optional[List[str]] = Field(default=None)
+    target_bucket: str = Field(default="accounts")
+
+
+class VaultDeleteRequest(BaseModel):
+    bucket: str = Field(default="failed")
+    filenames: Optional[List[str]] = Field(default=None)
+    delete_all: bool = Field(default=False)
+
+
+@app.get("/api/vault/stats")
+def vault_stats():
+    return get_vault_stats()
+
+
+@app.get("/api/vault/items")
+def vault_items(
+    bucket: str = "accounts",
+    search: str = "",
+    min_coin: Optional[int] = None,
+    limit: int = 150,
+    offset: int = 0,
+):
+    try:
+        return list_vault_items(bucket=bucket, search=search, min_coin=min_coin, limit=limit, offset=offset)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/vault/import")
+def vault_import(req: VaultImportRequest):
+    payloads = []
+    for item in req.items:
+        if item.content_b64:
+            try:
+                raw = base64.b64decode(item.content_b64)
+            except Exception:
+                raise HTTPException(status_code=400, detail=f"Invalid base64 in {item.filename}")
+        elif item.text is not None:
+            raw = item.text.encode("utf-8")
+        else:
+            continue
+        payloads.append((Path(item.filename).name or "imported.dat", raw))
+
+    if req.raw_text.strip():
+        payloads.append(("pasted_accounts.txt", req.raw_text.encode("utf-8")))
+
+    if not payloads:
+        raise HTTPException(status_code=400, detail="ไม่มีข้อมูลไฟล์ .dat ที่จะนำเข้า")
+    try:
+        return import_dat_items(
+            payloads,
+            target_bucket=req.target_bucket,
+            deduplicate=req.deduplicate,
+            route_corrupt_to_failed=req.route_corrupt_to_failed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/vault/import-zip")
+async def vault_import_zip(
+    request: Request,
+    target_bucket: str = "accounts",
+    deduplicate: bool = True,
+    route_corrupt_to_failed: bool = True,
+):
+    raw_zip = await request.body()
+    if not raw_zip:
+        raise HTTPException(status_code=400, detail="ไฟล์ ZIP ว่างเปล่า")
+    try:
+        return import_zip_bytes(
+            raw_zip,
+            target_bucket=target_bucket,
+            deduplicate=deduplicate,
+            route_corrupt_to_failed=route_corrupt_to_failed,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"อ่านไฟล์ ZIP ไม่ได้: {exc}")
+
+
+@app.post("/api/vault/import-folder")
+def vault_import_folder(req: VaultImportFolderRequest):
+    try:
+        return import_from_folder(
+            folder_path=req.folder_path,
+            target_bucket=req.target_bucket,
+            recursive=req.recursive,
+            move_files=req.move_files,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/vault/pull-adb")
+def vault_pull_adb(req: VaultPullAdbRequest):
+    try:
+        return pull_from_adb(serials=req.serials, target_bucket=req.target_bucket)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/vault/restore")
+def vault_restore(req: VaultRestoreRequest):
+    try:
+        return restore_failed_items(filenames=req.filenames, target_bucket=req.target_bucket)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/vault/delete")
+def vault_delete(req: VaultDeleteRequest):
+    try:
+        return delete_vault_items(bucket=req.bucket, filenames=req.filenames, delete_all=req.delete_all)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/vault/download/{bucket}/{filename:path}")
+def vault_download_single(bucket: str, filename: str):
+    try:
+        fp = resolve_vault_file(bucket, filename)
+        if not fp.is_file():
+            raise HTTPException(status_code=404, detail=f"ไม่พบไฟล์ {filename}")
+        return Response(
+            content=fp.read_bytes(),
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{fp.name}"'},
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/vault/export-zip")
+def vault_export_zip(
+    bucket: str = "accounts",
+    search: str = "",
+    min_coin: Optional[int] = None,
+):
+    try:
+        zip_bytes, count = build_vault_zip(bucket=bucket, search=search, min_coin=min_coin)
+        if count == 0:
+            raise HTTPException(status_code=404, detail="ไม่มีไฟล์ .dat ที่ตรงเงื่อนไขสำหรับดาวน์โหลด")
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        fname = f"pes_{bucket}_{count}ids_{stamp}.zip"
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/health")
 def health():
     proto = ProtocolConfig.load()
@@ -265,7 +479,7 @@ def list_devices(connect: bool = False, check_dat: bool = False):
 
 @app.get("/accounts")
 def get_accounts(source: str = "accounts", limit: int = 100):
-    target_dir = DEFAULT_PES_INPUT_DIR if source == "pes-input" else DEFAULT_OUTPUT_DIR
+    target_dir = resolve_vault_dir(source) if source in ("accounts", "failed", "inbox", "pes-input") else DEFAULT_OUTPUT_DIR
     accounts = list_dat_accounts(target_dir)
     items = [
         {
@@ -280,7 +494,7 @@ def get_accounts(source: str = "accounts", limit: int = 100):
 
 @app.get("/accounts/{user_code}")
 def get_account(user_code: str, source: str = "accounts"):
-    target_dir = DEFAULT_PES_INPUT_DIR if source == "pes-input" else DEFAULT_OUTPUT_DIR
+    target_dir = resolve_vault_dir(source) if source in ("accounts", "failed", "inbox", "pes-input") else DEFAULT_OUTPUT_DIR
     for acc in list_dat_accounts(target_dir):
         if acc.user_code == user_code:
             return {**acc.to_dict(), "coin": acc.coin, "file_path": acc.file_path}

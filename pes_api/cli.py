@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -13,7 +15,16 @@ from .adb_bridge import PesAdbBridge
 from .analysis.extract_endpoints import extract_from_apk
 from .capture.run_capture import run_capture
 from .client.pes_http import import_capture_to_protocol
+from .flows.dat_vault import (
+    DEFAULT_FAILED_DIR,
+    get_vault_stats,
+    import_from_folder,
+    import_zip_bytes,
+    pull_from_adb,
+    resolve_vault_dir,
+)
 from .flows.id_creator import DEFAULT_OUTPUT_DIR, DEFAULT_PES_INPUT_DIR, PesIdCreator
+from .flows.reroll_runner import DailyConfig, DailyManager
 from .models.dat_account import list_dat_accounts
 
 
@@ -44,8 +55,25 @@ def main(argv=None) -> int:
     p_dev.add_argument("--check-dat", action="store_true")
 
     p_acc = sub.add_parser("accounts", help="List .dat accounts")
-    p_acc.add_argument("--source", default="accounts", choices=("accounts", "pes-input"))
+    p_acc.add_argument("--source", default="accounts", choices=("accounts", "pes-input", "failed", "inbox"))
     p_acc.add_argument("--limit", type=int, default=50)
+
+    p_login = sub.add_parser("check-login", help="Login check / claim daily and filter un-loginable .dat IDs")
+    p_login.add_argument("--source", default="accounts", help="accounts | inbox | pes-input | folder path")
+    p_login.add_argument("--workers", type=int, default=16)
+    p_login.add_argument("--no-proxy", action="store_true")
+    p_login.add_argument("--no-filter", action="store_true", help="Keep failed IDs in place instead of moving to accounts_failed/")
+    p_login.add_argument("--login-only", action="store_true", help="Only verify login & refresh .dat (skip presents/ads/daily)")
+    p_login.add_argument("--timeout", type=int, default=12)
+
+    p_collect = sub.add_parser("collect-dat", help="Import & collect .dat files into vault")
+    p_collect.add_argument("--target", default="accounts", choices=("accounts", "inbox"))
+    p_collect.add_argument("--from-folder", default=None)
+    p_collect.add_argument("--no-recursive", action="store_true")
+    p_collect.add_argument("--move", action="store_true")
+    p_collect.add_argument("--from-zip", default=None)
+    p_collect.add_argument("--from-adb", action="store_true")
+    p_collect.add_argument("--serials", nargs="*", default=None)
 
     p_cap = sub.add_parser("capture", help="Capture live jp.konami.pesam traffic via mitmdump")
     p_cap.add_argument("--serial", default=None)
@@ -100,13 +128,60 @@ def main(argv=None) -> int:
         return 0
 
     if args.cmd == "accounts":
-        target = DEFAULT_PES_INPUT_DIR if args.source == "pes-input" else DEFAULT_OUTPUT_DIR
+        target = resolve_vault_dir(args.source)
         accs = list_dat_accounts(target)
         _print({
             "source": str(target),
             "total": len(accs),
             "items": [{**a.to_dict(), "coin": a.coin, "file_path": a.file_path} for a in accs[: args.limit]],
         })
+        return 0
+
+    if args.cmd == "check-login":
+        mgr = DailyManager()
+        mgr.start(
+            DailyConfig(
+                workers=args.workers,
+                use_proxy=not args.no_proxy,
+                claim_presents=not args.login_only,
+                claim_ads=not args.login_only,
+                play_daily=not args.login_only,
+                filter_invalid=not args.no_filter,
+                source=args.source,
+                timeout_sec=args.timeout,
+            )
+        )
+        while mgr.running:
+            time.sleep(0.5)
+        snap = mgr.snapshot()
+        _print({
+            "total_files": snap["total_files"],
+            "success_count": snap["success_count"],
+            "filtered_count": snap["filtered_count"],
+            "network_fail_count": snap["network_fail_count"],
+            "failed_dir": str(DEFAULT_FAILED_DIR),
+            "vault": get_vault_stats(),
+        })
+        return 0
+
+    if args.cmd == "collect-dat":
+        if args.from_folder:
+            _print(
+                import_from_folder(
+                    args.from_folder,
+                    target_bucket=args.target,
+                    recursive=not args.no_recursive,
+                    move_files=args.move,
+                )
+            )
+            return 0
+        if args.from_zip:
+            _print(import_zip_bytes(Path(args.from_zip).read_bytes(), target_bucket=args.target))
+            return 0
+        if args.from_adb:
+            _print(pull_from_adb(serials=args.serials, target_bucket=args.target))
+            return 0
+        _print(get_vault_stats())
         return 0
 
     if args.cmd == "capture":

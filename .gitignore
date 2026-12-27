@@ -7,8 +7,16 @@ venv/
 
 # Runtime accounts & credentials (DO NOT COMMIT)
 accounts/
+accounts_failed/
+accounts_inbox/
 bin/proxy.txt
 *.dat
+
+# Updater temp & backups
+.update_stamp
+backup_*/
+_update_pkg.zip
+_update_unpack/
 
 # Captured traffic & APK binaries
 pes_api/_captures/
