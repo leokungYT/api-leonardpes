@@ -26,6 +26,7 @@ from .id_creator import DEFAULT_OUTPUT_DIR, DEFAULT_PES_INPUT_DIR
 DEFAULT_FAILED_DIR = DEFAULT_OUTPUT_DIR.parent / "accounts_failed"
 DEFAULT_INBOX_DIR = DEFAULT_OUTPUT_DIR.parent / "accounts_inbox"
 MANIFEST_FILENAME = "failed_manifest.json"
+MANIFEST_EVENTS_FILENAME = "failed_events.jsonl"
 MAX_DAT_IMPORT_BYTES = 1024 * 1024
 FAST_SCAN_THRESHOLD = 2000
 COUNTS_CACHE_TTL_SEC = 15.0
@@ -162,14 +163,35 @@ def _atomic_write_bytes(target: Path, data: bytes) -> None:
 
 def _load_failed_manifest(failed_dir: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
     fdir = failed_dir or DEFAULT_FAILED_DIR
+    manifest: Dict[str, Dict[str, Any]] = {}
     manifest_path = fdir / MANIFEST_FILENAME
-    if not manifest_path.is_file():
-        return {}
-    try:
-        raw = json.loads(manifest_path.read_text(encoding="utf-8", errors="replace"))
-        return raw if isinstance(raw, dict) else {}
-    except Exception:
-        return {}
+    if manifest_path.is_file():
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(raw, dict):
+                manifest.update(raw)
+        except Exception:
+            pass
+    events_path = fdir / MANIFEST_EVENTS_FILENAME
+    if events_path.is_file():
+        try:
+            with events_path.open("r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    ln = line.strip()
+                    if not ln:
+                        continue
+                    try:
+                        rec = json.loads(ln)
+                        if isinstance(rec, dict) and rec.get("filename"):
+                            if rec.get("_deleted"):
+                                manifest.pop(rec["filename"], None)
+                            else:
+                                manifest[rec["filename"]] = rec
+                    except Exception:
+                        continue
+        except OSError:
+            pass
+    return manifest
 
 
 def _save_failed_manifest(manifest: Dict[str, Dict[str, Any]], failed_dir: Optional[Path] = None) -> None:
@@ -177,6 +199,21 @@ def _save_failed_manifest(manifest: Dict[str, Dict[str, Any]], failed_dir: Optio
     manifest_path = fdir / MANIFEST_FILENAME
     payload = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
     _atomic_write_bytes(manifest_path, payload)
+    events_path = fdir / MANIFEST_EVENTS_FILENAME
+    if events_path.is_file():
+        try:
+            events_path.unlink()
+        except OSError:
+            pass
+
+
+def _append_failed_event(entry: Dict[str, Any], failed_dir: Optional[Path] = None) -> None:
+    fdir = failed_dir or DEFAULT_FAILED_DIR
+    events_path = fdir / MANIFEST_EVENTS_FILENAME
+    events_path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(entry, ensure_ascii=False) + "\n"
+    with events_path.open("a", encoding="utf-8") as fh:
+        fh.write(line)
 
 
 def _unique_target_path(directory: Path, stem: str, ext: str = ".dat") -> Path:
@@ -265,20 +302,7 @@ def quarantine_failed_dat(
         "source_bucket": source_bucket,
     }
     with _MANIFEST_LOCK:
-        manifest = _load_failed_manifest(failed_dir)
-        # If the same user_code existed under another failed filename, drop stale manifest keys
-        if account is not None:
-            for k in list(manifest.keys()):
-                if k != target_name and manifest[k].get("user_code") == account.user_code:
-                    old_f = failed_dir / k
-                    if old_f.is_file():
-                        try:
-                            old_f.unlink()
-                        except OSError:
-                            pass
-                    manifest.pop(k, None)
-        manifest[target_name] = entry
-        _save_failed_manifest(manifest, failed_dir)
+        _append_failed_event(entry, failed_dir)
 
     if invalidate_cache:
         invalidate_vault_cache()
@@ -321,12 +345,16 @@ def collect_valid_dat(
     return new_path
 
 
-def build_user_code_index(directory: Path, recursive: bool = True) -> Dict[str, List[Path]]:
+def build_user_code_index(
+    directory: Path,
+    recursive: bool = True,
+    precomputed_paths: Optional[List[Path]] = None,
+) -> Dict[str, List[Path]]:
     """Index existing valid ``.dat`` files in ``directory`` by ``user_code``."""
     index: Dict[str, List[Path]] = {}
     if not directory.is_dir():
         return index
-    paths = iter_dat_files(directory, recursive=recursive, sort=False)
+    paths = precomputed_paths if precomputed_paths is not None else iter_dat_files(directory, recursive=recursive, sort=False)
     if len(paths) > 5000:
         for entry in paths:
             code = extract_user_code_from_filename(entry.name)
@@ -937,10 +965,10 @@ def pull_from_adb(
 
 def _safe_resolve_child(directory: Path, rel_path: str) -> Path:
     norm = (rel_path or "").replace("\\", "/").strip("/")
-    if not norm or norm == MANIFEST_FILENAME:
+    if not norm or norm in (MANIFEST_FILENAME, MANIFEST_EVENTS_FILENAME):
         raise ValueError(f"Invalid filename: {rel_path}")
     parts = [p for p in norm.split("/") if p]
-    if not parts or any(p in (".", "..") for p in parts) or parts[-1] == MANIFEST_FILENAME:
+    if not parts or any(p in (".", "..") for p in parts) or parts[-1] in (MANIFEST_FILENAME, MANIFEST_EVENTS_FILENAME):
         raise ValueError(f"Invalid path traversal: {rel_path}")
     dir_resolved = directory.resolve()
     target = (directory / Path(*parts)).resolve()

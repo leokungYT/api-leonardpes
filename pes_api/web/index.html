@@ -1123,10 +1123,14 @@ async function pollState() {
 }
 
 async function startReroll() {
+  const btn = $('btn-start');
+  const prevLabel = btn.textContent;
+  const workersVal = Math.max(1, Math.min(256, parseInt($('in-workers').value || '32', 10) || 32));
+  const countVal = Math.max(0, Math.min(100000, parseInt($('in-count').value || '0', 10) || 0));
   const url = activeMode === 'daily' ? '/api/daily/start' : '/api/reroll/start';
   const payload = activeMode === 'daily'
     ? {
-        workers: parseInt($('in-workers').value || '32', 10),
+        workers: workersVal,
         use_proxy: $('in-use-proxy').checked,
         claim_presents: $('in-claim-box').checked,
         claim_ads: $('in-claim-ads').checked,
@@ -1135,8 +1139,8 @@ async function startReroll() {
         source: $('in-source').value || 'accounts',
       }
     : {
-        target_count: parseInt($('in-count').value || '0', 10),
-        workers: parseInt($('in-workers').value || '32', 10),
+        target_count: countVal,
+        workers: workersVal,
         use_proxy: $('in-use-proxy').checked,
         complete_tutorial: true,
         claim_presents: $('in-claim-box').checked,
@@ -1144,17 +1148,29 @@ async function startReroll() {
         play_daily: $('in-play-daily').checked,
         sync_to_pes_input: $('in-sync-input').checked,
       };
-  const r = await fetch(url, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(payload),
-  });
-  if (!r.ok) {
-    const err = await r.json();
-    alert(err.detail || 'เริ่มทำงานไม่สำเร็จ');
-    if ((err.detail || '').includes('Proxy')) openProxyModal();
+  btn.disabled = true;
+  btn.textContent = '⏳ กำลังเริ่ม...';
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok) {
+      let detail = `HTTP ${r.status}`;
+      try {
+        const err = await r.json();
+        detail = err.detail || detail;
+      } catch (_) {}
+      alert(detail || 'เริ่มทำงานไม่สำเร็จ');
+      if (String(detail).includes('Proxy')) openProxyModal();
+    }
+  } catch (e) {
+    alert('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ: ' + (e.message || e));
+  } finally {
+    btn.textContent = prevLabel;
+    await pollState();
   }
-  pollState();
 }
 
 async function pauseReroll() {

@@ -494,7 +494,11 @@ class DailyManager:
             self.scanning_files = False
         self._log(f"สแกนพบ {len(dat_files):,} ไฟล์ .dat — เริ่มรัน workers...")
 
-        existing_index = build_user_code_index(DEFAULT_OUTPUT_DIR)
+        same_dir = src_dir.resolve() == DEFAULT_OUTPUT_DIR.resolve()
+        existing_index = build_user_code_index(
+            DEFAULT_OUTPUT_DIR,
+            precomputed_paths=dat_files if same_dir else None,
+        )
         should_remove_source = (
             cfg.move_from_source
             if cfg.move_from_source is not None
