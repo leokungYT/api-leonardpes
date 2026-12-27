@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
 from ..client.pes_http import PesApiError, PesHttpClient, ProtocolConfig
-from ..models.dat_account import PesDatAccount, iter_dat_files
+from ..models.dat_account import PesDatAccount, count_dat_files_fast, has_any_dat_file, iter_dat_files
 from .dat_vault import (
     DEFAULT_FAILED_DIR,
     DEFAULT_INBOX_DIR,
     build_user_code_index,
     collect_valid_dat,
+    invalidate_vault_cache,
     quarantine_failed_dat,
     resolve_source_dir,
 )
@@ -28,7 +29,7 @@ DEFAULT_PROXY_FILE = Path(__file__).resolve().parents[2] / "bin" / "proxy.txt"
 
 def count_accounts_dat(directory: Optional[Path] = None) -> int:
     directory = directory or DEFAULT_OUTPUT_DIR
-    return len(iter_dat_files(directory, recursive=True))
+    return count_dat_files_fast(directory, recursive=True)
 
 
 def normalize_proxy_line(line: str, default_protocol: str = "http") -> str:
@@ -95,6 +96,7 @@ class RerollManager:
 
         self.running: bool = False
         self.paused: bool = False
+        self.scanning_files: bool = False
         self.started_at: float = 0.0
         self.config = RerollConfig()
 
@@ -294,9 +296,11 @@ class RerollManager:
                 for f in futs:
                     f.result()
         finally:
+            invalidate_vault_cache()
             with self._lock:
                 self.running = False
                 self.paused = False
+                self.scanning_files = False
                 for k in list(self.worker_states.keys()):
                     if self.worker_states[k] == "working":
                         self.worker_states[k] = "idle"
@@ -322,6 +326,7 @@ class RerollManager:
             return {
                 "running": self.running,
                 "paused": self.paused,
+                "scanning_files": self.scanning_files,
                 "elapsed_sec": int(elapsed),
                 "success_count": self.success_count,
                 "fail_count": self.fail_count,
@@ -375,6 +380,7 @@ class DailyManager:
 
         self.running: bool = False
         self.paused: bool = False
+        self.scanning_files: bool = False
         self.started_at: float = 0.0
         self.config = DailyConfig()
 
@@ -414,20 +420,17 @@ class DailyManager:
                 random.shuffle(proxies)
 
             src_dir = resolve_source_dir(cfg.source)
-            dat_files = sorted(
-                iter_dat_files(src_dir, recursive=True),
-                key=lambda p: p.stat().st_mtime,
-            ) if src_dir.is_dir() else []
-            if not dat_files:
+            if not has_any_dat_file(src_dir, recursive=True):
                 raise ValueError(f"ไม่พบไฟล์ .dat ใน {src_dir}")
 
             self._stop_event.clear()
             self._pause_event.set()
             self.running = True
             self.paused = False
+            self.scanning_files = True
             self.started_at = time.time()
             self.config = cfg
-            self.total_files = len(dat_files)
+            self.total_files = 0
             self.success_count = 0
             self.fail_count = 0
             self.filtered_count = 0
@@ -446,9 +449,9 @@ class DailyManager:
 
         filter_lbl = "คัดออกอัตโนมัติ" if cfg.filter_invalid else "ปิดการคัดออก"
         self._log(
-            f"เริ่ม Login & คัดไอดี: {len(dat_files)} ไฟล์ จาก {cfg.source} · {filter_lbl} · workers={w_count}, proxies={len(proxies)}"
+            f"เริ่ม Login & คัดไอดี: กำลังสแกน .dat จาก {cfg.source} · {filter_lbl} · workers={w_count}, proxies={len(proxies)}"
         )
-        self._thread = threading.Thread(target=self._run_loop, args=(cfg, dat_files, proxies, src_dir), daemon=True)
+        self._thread = threading.Thread(target=self._run_loop, args=(cfg, proxies, src_dir), daemon=True)
         self._thread.start()
 
     def pause_toggle(self) -> bool:
@@ -473,13 +476,24 @@ class DailyManager:
             self._pause_event.set()
             self._log("กำลังหยุดการทำงาน...")
 
-    def _run_loop(self, cfg: DailyConfig, dat_files: List[Path], proxies: List[str], src_dir: Optional[Path] = None) -> None:
+    def _run_loop(self, cfg: DailyConfig, proxies: List[str], src_dir: Path) -> None:
         w_count = max(1, min(256, cfg.workers))
         file_idx = 0
         idx_lock = threading.Lock()
         vault_lock = threading.Lock()
         active_codes: set[str] = set()
         DEFAULT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+        dat_files = iter_dat_files(src_dir, recursive=True, sort=False)
+        if len(dat_files) <= 5000:
+            dat_files.sort(key=lambda p: p.stat().st_mtime)
+        else:
+            dat_files.sort(key=lambda p: str(p))
+        with self._lock:
+            self.total_files = len(dat_files)
+            self.scanning_files = False
+        self._log(f"สแกนพบ {len(dat_files):,} ไฟล์ .dat — เริ่มรัน workers...")
+
         existing_index = build_user_code_index(DEFAULT_OUTPUT_DIR)
         should_remove_source = (
             cfg.move_from_source
@@ -526,6 +540,7 @@ class DailyManager:
                 source_bucket=cfg.source,
                 remove_source=should_remove_source,
                 source_root=prune_root,
+                invalidate_cache=False,
             )
             label = acc.user_code if acc else fp.name
             with self._lock:
@@ -605,6 +620,7 @@ class DailyManager:
                                 remove_source=should_remove_source,
                                 stale_paths=stale,
                                 source_root=prune_root,
+                                invalidate_cache=False,
                             )
                             existing_index[updated.user_code] = [new_path]
 
@@ -693,9 +709,11 @@ class DailyManager:
                 for f in futs:
                     f.result()
         finally:
+            invalidate_vault_cache()
             with self._lock:
                 self.running = False
                 self.paused = False
+                self.scanning_files = False
                 for k in list(self.worker_states.keys()):
                     if self.worker_states[k] == "working":
                         self.worker_states[k] = "idle"
@@ -720,6 +738,7 @@ class DailyManager:
             return {
                 "running": self.running,
                 "paused": self.paused,
+                "scanning_files": self.scanning_files,
                 "elapsed_sec": int(elapsed),
                 "total_files": self.total_files,
                 "success_count": self.success_count,

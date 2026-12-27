@@ -17,8 +17,10 @@ from .client.pes_http import ProtocolConfig, ProtocolNotCapturedError, import_ca
 from .flows.dat_vault import (
     DEFAULT_FAILED_DIR,
     DEFAULT_INBOX_DIR,
+    FolderImportManager,
     build_vault_zip,
     delete_vault_items,
+    get_cached_bucket_counts,
     get_vault_stats,
     import_dat_items,
     import_from_folder,
@@ -54,6 +56,7 @@ app = FastAPI(
 creator = PesIdCreator()
 reroll_manager = RerollManager()
 daily_manager = DailyManager()
+folder_import_manager = FolderImportManager()
 
 
 class CreateIdRequest(BaseModel):
@@ -113,11 +116,13 @@ def reroll_state():
     snap = reroll_manager.snapshot()
     proxies = parse_proxy_lines(load_proxies_text())
     proto = ProtocolConfig.load()
+    counts = get_cached_bucket_counts(DEFAULT_OUTPUT_DIR, DEFAULT_FAILED_DIR, DEFAULT_INBOX_DIR)
     snap["proxy_count"] = len(proxies)
     snap["client_version"] = proto.client_version
-    snap["accounts_total"] = count_accounts_dat()
-    snap["failed_total"] = count_accounts_dat(DEFAULT_FAILED_DIR)
-    snap["inbox_total"] = count_accounts_dat(DEFAULT_INBOX_DIR)
+    snap["accounts_total"] = counts["accounts_total"]
+    snap["failed_total"] = counts["failed_total"]
+    snap["inbox_total"] = counts["inbox_total"]
+    snap["vault_scanning"] = counts["scanning"]
     return snap
 
 
@@ -139,11 +144,13 @@ def daily_state():
     snap = daily_manager.snapshot()
     proxies = parse_proxy_lines(load_proxies_text())
     proto = ProtocolConfig.load()
+    counts = get_cached_bucket_counts(DEFAULT_OUTPUT_DIR, DEFAULT_FAILED_DIR, DEFAULT_INBOX_DIR)
     snap["proxy_count"] = len(proxies)
     snap["client_version"] = proto.client_version
-    snap["accounts_total"] = count_accounts_dat()
-    snap["failed_total"] = count_accounts_dat(DEFAULT_FAILED_DIR)
-    snap["inbox_total"] = count_accounts_dat(DEFAULT_INBOX_DIR)
+    snap["accounts_total"] = counts["accounts_total"]
+    snap["failed_total"] = counts["failed_total"]
+    snap["inbox_total"] = counts["inbox_total"]
+    snap["vault_scanning"] = counts["scanning"]
     return snap
 
 
@@ -306,8 +313,8 @@ class VaultDeleteRequest(BaseModel):
 
 
 @app.get("/api/vault/stats")
-def vault_stats():
-    return get_vault_stats()
+def vault_stats(refresh: bool = False):
+    return get_vault_stats(refresh=refresh)
 
 
 @app.get("/api/vault/items")
@@ -387,6 +394,25 @@ def vault_import_folder(req: VaultImportFolderRequest):
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/vault/import-folder-bg")
+def vault_import_folder_bg(req: VaultImportFolderRequest):
+    try:
+        folder_import_manager.start(
+            folder_path=req.folder_path,
+            target_bucket=req.target_bucket,
+            recursive=req.recursive,
+            move_files=req.move_files,
+        )
+        return {"status": "started", **folder_import_manager.snapshot()}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/vault/import-job")
+def vault_import_job():
+    return folder_import_manager.snapshot()
 
 
 @app.post("/api/vault/pull-adb")
@@ -480,16 +506,17 @@ def list_devices(connect: bool = False, check_dat: bool = False):
 @app.get("/accounts")
 def get_accounts(source: str = "accounts", limit: int = 100):
     target_dir = resolve_vault_dir(source) if source in ("accounts", "failed", "inbox", "pes-input") else DEFAULT_OUTPUT_DIR
-    accounts = list_dat_accounts(target_dir)
+    safe_limit = max(1, min(1000, limit))
+    accounts = list_dat_accounts(target_dir, limit=safe_limit)
     items = [
         {
             **acc.to_dict(),
             "coin": acc.coin,
             "file_path": acc.file_path,
         }
-        for acc in accounts[: max(1, limit)]
+        for acc in accounts
     ]
-    return {"source": str(target_dir), "total": len(accounts), "items": items}
+    return {"source": str(target_dir), "total": len(items), "items": items}
 
 
 @app.get("/accounts/{user_code}")

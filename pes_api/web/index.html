@@ -664,6 +664,7 @@
           <button class="btn btn-blue" onclick="exportVaultZip()">📦 โหลดทั้งหมด (.zip)</button>
         </div>
       </div>
+      <div id="vault-progress" style="display:none;margin-top:8px;padding:8px 10px;border-radius:7px;background:#0d1119;border:1px solid var(--border);color:var(--blue);font-size:12px"></div>
     </div>
 
     <div class="card">
@@ -674,9 +675,9 @@
           <span class="tab-pill" id="vtab-inbox" onclick="setVaultBucket('inbox')">📥 กล่องนำเข้า (accounts_inbox/)</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <input type="text" class="vault-input" id="vault-search" placeholder="ค้นหา user_code / user_id / สาเหตุ..." oninput="loadVaultItems()" style="width:210px" />
-          <input type="number" class="vault-input" id="vault-min-coin" placeholder="เหรียญ >=" oninput="loadVaultItems()" style="width:95px" />
-          <button class="btn btn-sm" onclick="loadVaultView()">↻ รีเฟรช</button>
+          <input type="text" class="vault-input" id="vault-search" placeholder="ค้นหา user_code / user_id / สาเหตุ..." oninput="vaultPage=0;loadVaultItems()" style="width:210px" />
+          <input type="number" class="vault-input" id="vault-min-coin" placeholder="เหรียญ >=" oninput="vaultPage=0;loadVaultItems()" style="width:95px" />
+          <button class="btn btn-sm" onclick="loadVaultView(true)">↻ รีเฟรช</button>
           <button class="btn btn-sm btn-green" id="btn-restore-all" style="display:none" onclick="restoreFailedAll()">♻️ กู้คืนทั้งหมด</button>
           <button class="btn btn-sm btn-red" id="btn-clear-failed" style="display:none" onclick="clearBucketAll('failed')">🗑 ล้างที่คัดออกทั้งหมด</button>
         </div>
@@ -698,9 +699,14 @@
           </tbody>
         </table>
       </div>
-      <div style="display:flex;justify-content:space-between;margin-top:8px;font-size:11.5px;color:var(--muted)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:11.5px;color:var(--muted)">
         <span id="vault-footer-info">แสดง 0 รายการ</span>
-        <span>หมายเหตุ: รองรับการเจาะค้นหาไฟล์ .dat ในโฟลเดอร์ย่อยทั้งหมดอัตโนมัติ (เช่น accounts/xx/z/*.dat) · ID ที่เข้าไม่ได้จะถูกย้ายไป accounts_failed/</span>
+        <div style="display:inline-flex;align-items:center;gap:6px">
+          <button class="btn btn-sm" id="vault-prev" onclick="changeVaultPage(-1)" disabled>◀ ก่อนหน้า</button>
+          <span id="vault-page-info">หน้า 1</span>
+          <button class="btn btn-sm" id="vault-next" onclick="changeVaultPage(1)" disabled>ถัดไป ▶</button>
+        </div>
+        <span>รองรับ 300k+ ไฟล์ · เจาะโฟลเดอร์ย่อยอัตโนมัติ · คัด ID เสียไป accounts_failed/</span>
       </div>
     </div>
   </div>
@@ -879,6 +885,9 @@ const $ = (id) => document.getElementById(id);
 let activeMode = 'reroll';
 let recentTab = 'ok';
 let vaultBucket = 'accounts';
+let vaultPage = 0;
+const VAULT_PAGE_SIZE = 150;
+let isPolling = false;
 let lastSnapshot = null;
 
 function esc(str) {
@@ -1013,6 +1022,8 @@ function renderRecentList(d) {
 }
 
 async function pollState() {
+  if (isPolling) return;
+  isPolling = true;
   try {
     const endpoint = activeMode === 'daily' ? '/api/daily/state' : '/api/reroll/state';
     const r = await fetch(endpoint);
@@ -1021,12 +1032,13 @@ async function pollState() {
 
     $('top-proxy-count').textContent = d.proxy_count;
     $('nav-proxy-count').textContent = d.proxy_count;
-    $('top-ver').textContent = d.client_version || '6.2.0';
-    $('nav-ver').textContent = d.client_version || '6.2.0';
+    $('top-ver').textContent = d.client_version || '6.2.1';
+    $('nav-ver').textContent = d.client_version || '6.2.1';
+    const scanNote = d.vault_scanning ? ' (กำลังนับ...)' : '';
     const accTotal = (d.accounts_total ?? 0).toLocaleString();
     const failTotal = (d.failed_total ?? 0).toLocaleString();
     const inboxTotal = (d.inbox_total ?? 0).toLocaleString();
-    $('side-accounts-total').textContent = `${accTotal} ไฟล์`;
+    $('side-accounts-total').textContent = `${accTotal} ไฟล์${scanNote}`;
     $('side-failed-total').textContent = `${failTotal} ไฟล์`;
     $('side-inbox-total').textContent = `${inboxTotal} ไฟล์`;
     $('nav-vault-badge').textContent = accTotal;
@@ -1034,8 +1046,8 @@ async function pollState() {
     if (activeMode === 'vault') return;
 
     $('kpi-accounts-sub').textContent = activeMode === 'daily'
-      ? `สะสมใน accounts/: ${accTotal} ไฟล์`
-      : `ในคลัง accounts/: ${accTotal} ไฟล์ (.dat)`;
+      ? `สะสมใน accounts/: ${accTotal} ไฟล์${scanNote}`
+      : `ในคลัง accounts/: ${accTotal} ไฟล์ (.dat)${scanNote}`;
 
     $('kpi-success').textContent = d.success_count.toLocaleString();
     $('kpi-rate-pct').textContent = `${d.success_rate}%`;
@@ -1061,7 +1073,7 @@ async function pollState() {
     $('grid-title').textContent = `${wTotal} Workers`;
     $('wb-total').textContent = `${wTotal} Workers`;
     $('kpi-target-sub').textContent = activeMode === 'daily'
-      ? `แหล่ง: ${d.config?.source || 'accounts'} (${d.total_files || 0} ไฟล์)`
+      ? (d.scanning_files ? `กำลังสแกน .dat จาก ${d.config?.source || 'accounts'}...` : `แหล่ง: ${d.config?.source || 'accounts'} (${(d.total_files || 0).toLocaleString()} ไฟล์)`)
       : (d.config?.target_count > 0 ? `เป้าหมาย ${d.config.target_count}` : 'ไม่จำกัดจำนวน');
 
     const dot = $('live-dot');
@@ -1070,7 +1082,7 @@ async function pollState() {
       dot.className = 'dot ' + (d.paused ? 'pause' : 'on');
       badge.textContent = d.paused ? 'PAUSED' : 'RUN';
       badge.className = 'badge live';
-      $('kpi-status-txt').textContent = d.paused ? 'พักชั่วคราว' : 'กำลังทำงาน';
+      $('kpi-status-txt').textContent = d.scanning_files ? 'กำลังสแกนไฟล์' : (d.paused ? 'พักชั่วคราว' : 'กำลังทำงาน');
     } else {
       dot.className = 'dot';
       badge.textContent = 'READY';
@@ -1105,6 +1117,8 @@ async function pollState() {
     $('log-box').innerHTML = logs.map(l => `<div class="log-line">${esc(l)}</div>`).join('');
   } catch (e) {
     // ignore transient poll error
+  } finally {
+    isPolling = false;
   }
 }
 
@@ -1154,13 +1168,13 @@ async function stopReroll() {
 }
 
 /* Vault & .dat Collection Management */
-async function loadVaultView() {
-  await Promise.all([loadVaultStats(), loadVaultItems()]);
+async function loadVaultView(forceRefresh = false) {
+  await Promise.all([loadVaultStats(forceRefresh), loadVaultItems()]);
 }
 
-async function loadVaultStats() {
+async function loadVaultStats(forceRefresh = false) {
   try {
-    const r = await fetch('/api/vault/stats');
+    const r = await fetch(`/api/vault/stats${forceRefresh ? '?refresh=true' : ''}`);
     const s = await r.json();
     $('vk-accounts').textContent = (s.accounts_total ?? 0).toLocaleString();
     $('vk-coins').textContent = (s.accounts_coins ?? 0).toLocaleString();
@@ -1180,6 +1194,7 @@ async function loadVaultStats() {
 
 function setVaultBucket(bucket) {
   vaultBucket = bucket;
+  vaultPage = 0;
   $('vtab-accounts').className = 'tab-pill' + (bucket === 'accounts' ? ' active' : '');
   $('vtab-failed').className = 'tab-pill' + (bucket === 'failed' ? ' active-red' : '');
   $('vtab-inbox').className = 'tab-pill' + (bucket === 'inbox' ? ' active' : '');
@@ -1191,16 +1206,33 @@ function setVaultBucket(bucket) {
   loadVaultItems();
 }
 
+function changeVaultPage(delta) {
+  vaultPage = Math.max(0, vaultPage + delta);
+  loadVaultItems();
+}
+
 async function loadVaultItems() {
   try {
     const q = encodeURIComponent($('vault-search').value.trim());
     const minC = $('vault-min-coin').value.trim();
-    let url = `/api/vault/items?bucket=${encodeURIComponent(vaultBucket)}&search=${q}&limit=200`;
+    const offset = vaultPage * VAULT_PAGE_SIZE;
+    let url = `/api/vault/items?bucket=${encodeURIComponent(vaultBucket)}&search=${q}&limit=${VAULT_PAGE_SIZE}&offset=${offset}`;
     if (minC !== '') url += `&min_coin=${encodeURIComponent(minC)}`;
     const r = await fetch(url);
     const d = await r.json();
     const items = d.items || [];
-    $('vault-footer-info').textContent = `แสดง ${items.length} จาก ${d.filtered_total ?? 0} รายการ (ทั้งหมด ${d.total_files ?? 0} ไฟล์ใน ${vaultBucket})`;
+    const totalFiltered = d.filtered_total ?? 0;
+    const totalPages = Math.max(1, Math.ceil(totalFiltered / VAULT_PAGE_SIZE));
+    if (vaultPage >= totalPages && totalPages > 0) {
+      vaultPage = totalPages - 1;
+    }
+
+    const startNum = totalFiltered ? offset + 1 : 0;
+    const endNum = offset + items.length;
+    $('vault-footer-info').textContent = `แสดง ${startNum.toLocaleString()}-${endNum.toLocaleString()} จาก ${totalFiltered.toLocaleString()} รายการ (ทั้งหมด ${(d.total_files ?? 0).toLocaleString()} ไฟล์${d.fast_mode ? ' · โหมด 300k' : ''})`;
+    $('vault-page-info').textContent = `หน้า ${vaultPage + 1} / ${totalPages.toLocaleString()}`;
+    $('vault-prev').disabled = vaultPage <= 0;
+    $('vault-next').disabled = (vaultPage + 1) >= totalPages;
 
     if (!items.length) {
       $('vault-tbody').innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center;padding:18px">ไม่มีไฟล์ .dat ในหมวดนี้</td></tr>';
@@ -1246,55 +1278,79 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
+function setVaultProgress(msg) {
+  const box = $('vault-progress');
+  if (!msg) { box.style.display = 'none'; box.textContent = ''; return; }
+  box.style.display = 'block';
+  box.textContent = msg;
+}
+
 async function handleVaultFiles(fileList, folderOnly = false) {
   if (!fileList || !fileList.length) return;
   const targetBucket = $('vault-import-target').value || 'accounts';
-  const datItems = [];
-  let zipResults = [];
-
-  for (const file of fileList) {
-    const low = file.name.toLowerCase();
-    if (folderOnly && !low.endsWith('.dat') && !low.endsWith('.zip')) continue;
-    const buf = await file.arrayBuffer();
-    if (low.endsWith('.zip')) {
-      const zr = await fetch(`/api/vault/import-zip?target_bucket=${encodeURIComponent(targetBucket)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: buf,
-      });
-      if (zr.ok) zipResults.push(await zr.json());
-    } else {
-      datItems.push({ filename: file.name, content_b64: arrayBufferToBase64(buf) });
-    }
-  }
-
-  let totalImported = zipResults.reduce((a, b) => a + (b.imported || 0), 0);
-  let totalUpdated = zipResults.reduce((a, b) => a + (b.updated || 0), 0);
-  let totalInvalid = zipResults.reduce((a, b) => a + (b.invalid || 0), 0);
-
   const CHUNK_SIZE = 500;
-  for (let i = 0; i < datItems.length; i += CHUNK_SIZE) {
-    const batch = datItems.slice(i, i + CHUNK_SIZE);
+  let batch = [];
+  let totalProcessed = 0;
+  let totalImported = 0;
+  let totalUpdated = 0;
+  let totalInvalid = 0;
+  const totalSelected = fileList.length;
+
+  async function flushBatch() {
+    if (!batch.length) return;
     const r = await fetch('/api/vault/import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items: batch, target_bucket: targetBucket }),
     });
     const d = await r.json();
-    if (!r.ok) {
-      alert(d.detail || 'นำเข้าไฟล์ไม่สำเร็จ');
-      return;
-    }
+    if (!r.ok) throw new Error(d.detail || 'นำเข้าไฟล์ไม่สำเร็จ');
     totalImported += d.imported || 0;
     totalUpdated += d.updated || 0;
     totalInvalid += d.invalid || 0;
+    batch = [];
+  }
+
+  try {
+    setVaultProgress(`กำลังเตรียมนำเข้า ${totalSelected.toLocaleString()} ไฟล์...`);
+    for (const file of fileList) {
+      totalProcessed += 1;
+      const low = file.name.toLowerCase();
+      if (folderOnly && !low.endsWith('.dat') && !low.endsWith('.zip')) continue;
+      const buf = await file.arrayBuffer();
+      if (low.endsWith('.zip')) {
+        const zr = await fetch(`/api/vault/import-zip?target_bucket=${encodeURIComponent(targetBucket)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: buf,
+        });
+        if (zr.ok) {
+          const zd = await zr.json();
+          totalImported += zd.imported || 0;
+          totalUpdated += zd.updated || 0;
+          totalInvalid += zd.invalid || 0;
+        }
+      } else {
+        batch.push({ filename: file.name, content_b64: arrayBufferToBase64(buf) });
+        if (batch.length >= CHUNK_SIZE) {
+          await flushBatch();
+          setVaultProgress(`กำลังนำเข้า ${totalProcessed.toLocaleString()} / ${totalSelected.toLocaleString()} ไฟล์ · เพิ่มใหม่ ${totalImported.toLocaleString()} · อัปเดต ${totalUpdated.toLocaleString()} · ไฟล์เสีย ${totalInvalid.toLocaleString()}`);
+        }
+      }
+    }
+    await flushBatch();
+    setVaultProgress('');
+  } catch (err) {
+    setVaultProgress('');
+    alert(err.message || 'นำเข้าไฟล์ไม่สำเร็จ');
+    return;
   }
 
   $('vault-file-input').value = '';
   $('vault-folder-input').value = '';
-  alert(`นำเข้าเสร็จสิ้น (${datItems.length} .dat): เพิ่มใหม่ ${totalImported} · อัปเดตซ้ำ ${totalUpdated} · ไฟล์เสียคัดไป failed ${totalInvalid}`);
+  alert(`นำเข้าเสร็จสิ้น: เพิ่มใหม่ ${totalImported.toLocaleString()} · อัปเดตซ้ำ ${totalUpdated.toLocaleString()} · ไฟล์เสียคัดไป failed ${totalInvalid.toLocaleString()}`);
   setVaultBucket(targetBucket);
-  await loadVaultStats();
+  await loadVaultStats(true);
 }
 
 function openImportModal() {
@@ -1307,7 +1363,7 @@ async function submitImportFolder() {
   const folder = $('imp-folder-path').value.trim();
   if (!folder) { alert('กรุณากรอก Path โฟลเดอร์'); return; }
   const targetBucket = $('vault-import-target').value || 'accounts';
-  const r = await fetch('/api/vault/import-folder', {
+  const r = await fetch('/api/vault/import-folder-bg', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -1319,8 +1375,24 @@ async function submitImportFolder() {
   });
   const d = await r.json();
   if (!r.ok) { $('imp-status').textContent = d.detail || 'นำเข้าไม่สำเร็จ'; return; }
-  $('imp-status').textContent = `สแกน ${d.scanned_files} ไฟล์ -> เพิ่มใหม่ ${d.imported} · อัปเดต ${d.updated} · ไฟล์เสีย ${d.invalid}`;
-  await loadVaultView();
+
+  $('imp-status').textContent = 'กำลังสแกนไฟล์ในโฟลเดอร์...';
+  setVaultProgress(`กำลังนำเข้าจากโฟลเดอร์ ${folder}...`);
+  const timer = setInterval(async () => {
+    try {
+      const jr = await fetch('/api/vault/import-job');
+      const jd = await jr.json();
+      const msg = `นำเข้า ${jd.processed.toLocaleString()} / ${jd.scanned_files.toLocaleString()} ไฟล์ · เพิ่มใหม่ ${jd.imported.toLocaleString()} · อัปเดต ${jd.updated.toLocaleString()} · ไฟล์เสีย ${jd.invalid.toLocaleString()} (${jd.elapsed_sec}s)`;
+      $('imp-status').textContent = msg;
+      setVaultProgress(msg);
+      if (!jd.running) {
+        clearInterval(timer);
+        if (jd.error) $('imp-status').textContent = 'ผิดพลาด: ' + jd.error;
+        setVaultProgress('');
+        await loadVaultView(true);
+      }
+    } catch (e) {}
+  }, 500);
 }
 
 async function submitImportRawText() {
@@ -1504,7 +1576,7 @@ async function saveProtocol() {
 }
 
 pollState();
-setInterval(pollState, 600);
+setInterval(pollState, 900);
 </script>
 </body>
 </html>

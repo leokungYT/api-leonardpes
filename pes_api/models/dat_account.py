@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 DEFAULT_DAT_VERSION = "2.0.0"
 _COIN_TAG_RE = re.compile(r"\[(\d+)\]")
+_PREFIX_TAG_RE = re.compile(r"^\[[^\]]+\]-")
 
 
 @dataclass
@@ -102,36 +103,98 @@ def extract_coin_tag(filename: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
-def iter_dat_files(directory: str | Path, recursive: bool = True) -> List[Path]:
-    """Return sorted ``.dat`` file paths inside ``directory`` (recursively by default)."""
-    root = Path(directory)
+def extract_user_code_from_filename(filename: str) -> str:
+    """Extract likely ``user_code`` from standardized filenames like ``[500]-ABC.dat`` or ``ABC.dat``."""
+    base = Path(filename).stem
+    base = _PREFIX_TAG_RE.sub("", base)
+    return base
+
+
+def _scandir_dat_paths(root: Path, recursive: bool = True) -> List[Path]:
+    """Fast iterative directory traversal using ``os.scandir`` (no extra stat syscalls)."""
     if not root.is_dir():
         return []
-    if not recursive:
-        return sorted(
-            p for p in root.iterdir()
-            if p.is_file() and p.suffix.lower() == ".dat"
-        )
     found: List[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(
-            d for d in dirnames
-            if not d.startswith(".") and d != "__pycache__" and not d.startswith("backup_")
-        )
-        dp = Path(dirpath)
-        for fn in sorted(filenames):
-            if fn.lower().endswith(".dat"):
-                p = dp / fn
-                if p.is_file():
-                    found.append(p)
+    stack: List[Path] = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                subdirs: List[Path] = []
+                for entry in it:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if recursive and not name.startswith(".") and name != "__pycache__" and not name.startswith("backup_"):
+                            subdirs.append(Path(entry.path))
+                    elif name.lower().endswith(".dat") and entry.is_file(follow_symlinks=False):
+                        found.append(Path(entry.path))
+                if subdirs:
+                    stack.extend(subdirs)
+        except OSError:
+            continue
     return found
 
 
-def list_dat_accounts(directory: str | Path, recursive: bool = True) -> List[PesDatAccount]:
+def count_dat_files_fast(directory: str | Path, recursive: bool = True) -> int:
+    """Fast recursive ``.dat`` file count using ``os.scandir`` without allocating ``Path`` lists."""
+    root = Path(directory)
+    if not root.is_dir():
+        return 0
+    total = 0
+    stack: List[str] = [str(root)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if recursive and not name.startswith(".") and name != "__pycache__" and not name.startswith("backup_"):
+                            stack.append(entry.path)
+                    elif name.lower().endswith(".dat") and entry.is_file(follow_symlinks=False):
+                        total += 1
+        except OSError:
+            continue
+    return total
+
+
+def has_any_dat_file(directory: str | Path, recursive: bool = True) -> bool:
+    """Return True as soon as at least one ``.dat`` file is found."""
+    root = Path(directory)
+    if not root.is_dir():
+        return False
+    stack: List[str] = [str(root)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if recursive and not name.startswith(".") and name != "__pycache__" and not name.startswith("backup_"):
+                            stack.append(entry.path)
+                    elif name.lower().endswith(".dat") and entry.is_file(follow_symlinks=False):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
+def iter_dat_files(directory: str | Path, recursive: bool = True, sort: bool = True) -> List[Path]:
+    """Return ``.dat`` file paths inside ``directory`` (recursively by default)."""
+    paths = _scandir_dat_paths(Path(directory), recursive=recursive)
+    if sort:
+        paths.sort(key=lambda p: str(p))
+    return paths
+
+
+def list_dat_accounts(directory: str | Path, recursive: bool = True, limit: Optional[int] = None) -> List[PesDatAccount]:
     accounts: List[PesDatAccount] = []
     for entry in iter_dat_files(directory, recursive=recursive):
         try:
             accounts.append(PesDatAccount.from_file(entry))
+            if limit is not None and len(accounts) >= limit:
+                break
         except Exception:
             continue
     return accounts

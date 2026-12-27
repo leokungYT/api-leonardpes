@@ -14,16 +14,99 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..adb_bridge import PesAdbBridge
-from ..models.dat_account import PesDatAccount, iter_dat_files
+from ..models.dat_account import (
+    PesDatAccount,
+    count_dat_files_fast,
+    extract_coin_tag,
+    extract_user_code_from_filename,
+    iter_dat_files,
+)
 from .id_creator import DEFAULT_OUTPUT_DIR, DEFAULT_PES_INPUT_DIR
 
 DEFAULT_FAILED_DIR = DEFAULT_OUTPUT_DIR.parent / "accounts_failed"
 DEFAULT_INBOX_DIR = DEFAULT_OUTPUT_DIR.parent / "accounts_inbox"
 MANIFEST_FILENAME = "failed_manifest.json"
 MAX_DAT_IMPORT_BYTES = 1024 * 1024
+FAST_SCAN_THRESHOLD = 2000
+COUNTS_CACHE_TTL_SEC = 15.0
 
 _MANIFEST_LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
+_COUNTS_CACHE: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+_COUNTS_IN_FLIGHT: set[Tuple[str, str, str]] = set()
+_STATS_CACHE: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
 _SAFE_TAG_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def invalidate_vault_cache() -> None:
+    """Clear cached vault counts and statistics after any file mutation."""
+    with _CACHE_LOCK:
+        _COUNTS_CACHE.clear()
+        _STATS_CACHE.clear()
+
+
+def get_cached_bucket_counts(
+    accounts_dir: Optional[Path] = None,
+    failed_dir: Optional[Path] = None,
+    inbox_dir: Optional[Path] = None,
+    refresh: bool = False,
+    wait_sec: float = 0.25,
+) -> Dict[str, Any]:
+    """Return cached ``accounts`` / ``failed`` / ``inbox`` counts without blocking HTTP polling."""
+    acc_dir = accounts_dir or DEFAULT_OUTPUT_DIR
+    fail_dir = failed_dir or DEFAULT_FAILED_DIR
+    inb_dir = inbox_dir or DEFAULT_INBOX_DIR
+    key = (str(acc_dir.resolve()), str(fail_dir.resolve()), str(inb_dir.resolve()))
+    now = time.time()
+
+    with _CACHE_LOCK:
+        cached = _COUNTS_CACHE.get(key)
+        if cached and not refresh and (now - cached["ts"]) < COUNTS_CACHE_TTL_SEC:
+            return {
+                "accounts_total": cached["accounts_total"],
+                "failed_total": cached["failed_total"],
+                "inbox_total": cached["inbox_total"],
+                "scanning": key in _COUNTS_IN_FLIGHT,
+            }
+        already_running = key in _COUNTS_IN_FLIGHT
+        if not already_running:
+            _COUNTS_IN_FLIGHT.add(key)
+
+    done_evt = threading.Event()
+
+    def _compute() -> None:
+        try:
+            a_cnt = count_dat_files_fast(acc_dir, recursive=True)
+            f_cnt = count_dat_files_fast(fail_dir, recursive=True)
+            i_cnt = count_dat_files_fast(inb_dir, recursive=True)
+            with _CACHE_LOCK:
+                _COUNTS_CACHE[key] = {
+                    "accounts_total": a_cnt,
+                    "failed_total": f_cnt,
+                    "inbox_total": i_cnt,
+                    "ts": time.time(),
+                }
+        finally:
+            with _CACHE_LOCK:
+                _COUNTS_IN_FLIGHT.discard(key)
+            done_evt.set()
+
+    if not already_running:
+        threading.Thread(target=_compute, daemon=True).start()
+        if wait_sec > 0:
+            done_evt.wait(timeout=wait_sec)
+
+    with _CACHE_LOCK:
+        latest = _COUNTS_CACHE.get(key)
+        scanning = key in _COUNTS_IN_FLIGHT
+        if latest:
+            return {
+                "accounts_total": latest["accounts_total"],
+                "failed_total": latest["failed_total"],
+                "inbox_total": latest["inbox_total"],
+                "scanning": scanning,
+            }
+    return {"accounts_total": 0, "failed_total": 0, "inbox_total": 0, "scanning": True}
 
 
 def resolve_vault_dir(bucket: str) -> Path:
@@ -135,6 +218,7 @@ def quarantine_failed_dat(
     source_bucket: str = "accounts",
     remove_source: bool = True,
     source_root: Optional[Path] = None,
+    invalidate_cache: bool = True,
 ) -> Path:
     """Move or store an un-loginable/corrupt ``.dat`` into ``accounts_failed/`` with manifest metadata."""
     failed_dir = failed_dir or DEFAULT_FAILED_DIR
@@ -196,6 +280,8 @@ def quarantine_failed_dat(
         manifest[target_name] = entry
         _save_failed_manifest(manifest, failed_dir)
 
+    if invalidate_cache:
+        invalidate_vault_cache()
     return target_path
 
 
@@ -206,6 +292,7 @@ def collect_valid_dat(
     remove_source: bool = True,
     stale_paths: Optional[Iterable[Path]] = None,
     source_root: Optional[Path] = None,
+    invalidate_cache: bool = True,
 ) -> Path:
     """Save a verified ``PesDatAccount`` atomically into ``target_dir`` and remove stale duplicates."""
     target_dir = target_dir or DEFAULT_OUTPUT_DIR
@@ -229,6 +316,8 @@ def collect_valid_dat(
             except OSError:
                 pass
 
+    if invalidate_cache:
+        invalidate_vault_cache()
     return new_path
 
 
@@ -237,7 +326,15 @@ def build_user_code_index(directory: Path, recursive: bool = True) -> Dict[str, 
     index: Dict[str, List[Path]] = {}
     if not directory.is_dir():
         return index
-    for entry in iter_dat_files(directory, recursive=recursive):
+    paths = iter_dat_files(directory, recursive=recursive, sort=False)
+    if len(paths) > 5000:
+        for entry in paths:
+            code = extract_user_code_from_filename(entry.name)
+            if code and code != "online_user_id_data":
+                index.setdefault(code, []).append(entry)
+        return index
+
+    for entry in paths:
         try:
             acc = PesDatAccount.from_file(entry)
             index.setdefault(acc.user_code, []).append(entry)
@@ -246,71 +343,125 @@ def build_user_code_index(directory: Path, recursive: bool = True) -> Dict[str, 
     return index
 
 
+def _parse_single_entry(directory: Path, entry: Path, manifest: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    stat = entry.stat()
+    rel_name = entry.relative_to(directory).as_posix()
+    meta = (manifest or {}).get(rel_name) or (manifest or {}).get(entry.name) or {}
+    try:
+        acc = PesDatAccount.from_file(entry)
+        return {
+            "filename": rel_name,
+            "basename": entry.name,
+            "user_code": acc.user_code,
+            "user_id": int(acc.user_id),
+            "version": acc.version,
+            "coin": acc.coin,
+            "corrupt": False,
+            "reason_code": meta.get("reason_code", ""),
+            "error_detail": meta.get("error_detail", ""),
+            "failed_at": meta.get("failed_at", ""),
+            "original_name": meta.get("original_name", entry.name),
+            "mtime": stat.st_mtime,
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+            "size_bytes": stat.st_size,
+        }
+    except Exception as exc:
+        return {
+            "filename": rel_name,
+            "basename": entry.name,
+            "user_code": meta.get("user_code", ""),
+            "user_id": int(meta.get("user_id") or 0),
+            "version": "",
+            "coin": meta.get("coin"),
+            "corrupt": True,
+            "reason_code": meta.get("reason_code", "BAD_FILE"),
+            "error_detail": meta.get("error_detail") or str(exc)[:200],
+            "failed_at": meta.get("failed_at", ""),
+            "original_name": meta.get("original_name", entry.name),
+            "mtime": stat.st_mtime,
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+            "size_bytes": stat.st_size,
+        }
+
+
+def _extract_reason_from_filename(filename: str) -> str:
+    if filename.startswith("[") and "]-" in filename:
+        tag = filename[1 : filename.index("]-")]
+        if not tag.isdigit():
+            return tag
+    return "LOGIN_FAILED"
+
+
 def _inspect_dat_dir(
     directory: Path,
     manifest: Optional[Dict[str, Dict[str, Any]]] = None,
     recursive: bool = True,
 ) -> Dict[str, Any]:
-    """Read all ``.dat`` files in a directory tree and return parsed records plus aggregate metrics."""
+    """Read ``.dat`` files in a directory tree (uses fast filename scan above ``FAST_SCAN_THRESHOLD``)."""
     if not directory.is_dir():
-        return {"items": [], "total_files": 0, "total_coins": 0, "max_coin": 0, "corrupt_count": 0}
+        return {"items": [], "total_files": 0, "total_coins": 0, "max_coin": 0, "corrupt_count": 0, "fast_mode": False}
 
-    items: List[Dict[str, Any]] = []
+    paths = iter_dat_files(directory, recursive=recursive, sort=False)
+    total_files = len(paths)
     total_coins = 0
     max_coin = 0
     corrupt_count = 0
 
-    for entry in iter_dat_files(directory, recursive=recursive):
-        stat = entry.stat()
+    if total_files <= FAST_SCAN_THRESHOLD:
+        paths.sort(key=lambda p: str(p))
+        items: List[Dict[str, Any]] = []
+        for entry in paths:
+            rec = _parse_single_entry(directory, entry, manifest=manifest)
+            items.append(rec)
+            if rec["corrupt"]:
+                corrupt_count += 1
+            else:
+                cval = int(rec["coin"] or 0)
+                total_coins += cval
+                if cval > max_coin:
+                    max_coin = cval
+        return {
+            "items": items,
+            "total_files": total_files,
+            "total_coins": total_coins,
+            "max_coin": max_coin,
+            "corrupt_count": corrupt_count,
+            "fast_mode": False,
+        }
+
+    # Large vault fast path (supports 300k+ files with zero per-file open/stat syscalls)
+    light_items: List[Dict[str, Any]] = []
+    for entry in paths:
         rel_name = entry.relative_to(directory).as_posix()
         meta = (manifest or {}).get(rel_name) or (manifest or {}).get(entry.name) or {}
-        try:
-            acc = PesDatAccount.from_file(entry)
-            coin_val = int(acc.coin or 0)
+        coin_val = extract_coin_tag(entry.name)
+        if coin_val is not None:
             total_coins += coin_val
             if coin_val > max_coin:
                 max_coin = coin_val
-            items.append({
-                "filename": rel_name,
-                "basename": entry.name,
-                "user_code": acc.user_code,
-                "user_id": int(acc.user_id),
-                "version": acc.version,
-                "coin": acc.coin,
-                "corrupt": False,
-                "reason_code": meta.get("reason_code", ""),
-                "error_detail": meta.get("error_detail", ""),
-                "failed_at": meta.get("failed_at", ""),
-                "original_name": meta.get("original_name", entry.name),
-                "mtime": stat.st_mtime,
-                "ts": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
-                "size_bytes": stat.st_size,
-            })
-        except Exception as exc:
+        reason_code = meta.get("reason_code") or (_extract_reason_from_filename(entry.name) if manifest is not None else "")
+        if reason_code == "BAD_FILE":
             corrupt_count += 1
-            items.append({
-                "filename": rel_name,
-                "basename": entry.name,
-                "user_code": meta.get("user_code", ""),
-                "user_id": int(meta.get("user_id") or 0),
-                "version": "",
-                "coin": meta.get("coin"),
-                "corrupt": True,
-                "reason_code": meta.get("reason_code", "BAD_FILE"),
-                "error_detail": meta.get("error_detail") or str(exc)[:200],
-                "failed_at": meta.get("failed_at", ""),
-                "original_name": meta.get("original_name", entry.name),
-                "mtime": stat.st_mtime,
-                "ts": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
-                "size_bytes": stat.st_size,
-            })
+        light_items.append({
+            "filename": rel_name,
+            "basename": entry.name,
+            "user_code": meta.get("user_code") or extract_user_code_from_filename(entry.name),
+            "user_id": int(meta.get("user_id") or 0),
+            "coin": coin_val if coin_val is not None else meta.get("coin"),
+            "corrupt": reason_code == "BAD_FILE",
+            "reason_code": reason_code,
+            "error_detail": meta.get("error_detail", ""),
+            "failed_at": meta.get("failed_at", ""),
+            "_path": entry,
+        })
 
     return {
-        "items": items,
-        "total_files": len(items),
+        "items": light_items,
+        "total_files": total_files,
         "total_coins": total_coins,
         "max_coin": max_coin,
         "corrupt_count": corrupt_count,
+        "fast_mode": True,
     }
 
 
@@ -318,11 +469,21 @@ def get_vault_stats(
     accounts_dir: Optional[Path] = None,
     failed_dir: Optional[Path] = None,
     inbox_dir: Optional[Path] = None,
+    refresh: bool = False,
 ) -> Dict[str, Any]:
-    """Return summary counts and coin statistics across vault buckets."""
+    """Return summary counts and coin statistics across vault buckets (TTL cached)."""
     accounts_dir = accounts_dir or DEFAULT_OUTPUT_DIR
     failed_dir = failed_dir or DEFAULT_FAILED_DIR
     inbox_dir = inbox_dir or DEFAULT_INBOX_DIR
+    key = (str(accounts_dir.resolve()), str(failed_dir.resolve()), str(inbox_dir.resolve()))
+    now = time.time()
+
+    if not refresh:
+        with _CACHE_LOCK:
+            cached = _STATS_CACHE.get(key)
+            if cached and (now - cached["_ts"]) < COUNTS_CACHE_TTL_SEC:
+                return {k: v for k, v in cached.items() if k != "_ts"}
+
     acc_info = _inspect_dat_dir(accounts_dir)
     with _MANIFEST_LOCK:
         manifest = _load_failed_manifest(failed_dir)
@@ -334,7 +495,7 @@ def get_vault_stats(
         code = item.get("reason_code") or "LOGIN_FAILED"
         reason_counts[code] = reason_counts.get(code, 0) + 1
 
-    return {
+    res = {
         "accounts_dir": str(accounts_dir),
         "failed_dir": str(failed_dir),
         "inbox_dir": str(inbox_dir),
@@ -346,7 +507,17 @@ def get_vault_stats(
         "failed_reasons": reason_counts,
         "inbox_total": inbox_info["total_files"],
         "inbox_coins": inbox_info["total_coins"],
+        "fast_mode": acc_info.get("fast_mode", False) or fail_info.get("fast_mode", False),
     }
+    with _CACHE_LOCK:
+        _STATS_CACHE[key] = {**res, "_ts": time.time()}
+        _COUNTS_CACHE[key] = {
+            "accounts_total": res["accounts_total"],
+            "failed_total": res["failed_total"],
+            "inbox_total": res["inbox_total"],
+            "ts": time.time(),
+        }
+    return res
 
 
 def _filter_vault_items(
@@ -380,7 +551,7 @@ def list_vault_items(
     limit: int = 150,
     offset: int = 0,
 ) -> Dict[str, Any]:
-    """List and filter ``.dat`` items in a vault bucket."""
+    """List, filter, and paginate ``.dat`` items (only opens files on the visible page in fast mode)."""
     target_dir = resolve_vault_dir(bucket)
     manifest = None
     if bucket == "failed":
@@ -393,12 +564,23 @@ def list_vault_items(
         key=lambda x: (
             int(x["coin"]) if x.get("coin") is not None else -1,
             float(x.get("mtime") or 0.0),
+            str(x.get("filename") or ""),
         ),
         reverse=True,
     )
     total_filtered = len(items)
     safe_offset = max(0, offset)
     safe_limit = max(1, min(1000, limit))
+    page_items = items[safe_offset : safe_offset + safe_limit]
+
+    if info.get("fast_mode"):
+        hydrated: List[Dict[str, Any]] = []
+        for raw_it in page_items:
+            p = raw_it.get("_path")
+            if p is not None and p.is_file():
+                hydrated.append(_parse_single_entry(target_dir, p, manifest=manifest))
+        page_items = hydrated
+
     return {
         "bucket": bucket,
         "directory": str(target_dir),
@@ -406,8 +588,11 @@ def list_vault_items(
         "total_coins": info["total_coins"],
         "max_coin": info["max_coin"],
         "corrupt_count": info["corrupt_count"],
+        "fast_mode": info.get("fast_mode", False),
         "filtered_total": total_filtered,
-        "items": items[safe_offset : safe_offset + safe_limit],
+        "offset": safe_offset,
+        "limit": safe_limit,
+        "items": page_items,
     }
 
 
@@ -455,7 +640,7 @@ def import_dat_items(
                 acc = PesDatAccount.from_bytes(payload_bytes, file_path=fname)
                 stale = existing_index.get(acc.user_code) if deduplicate else None
                 was_existing = bool(stale)
-                new_path = collect_valid_dat(acc, target_dir=target_dir, stale_paths=stale)
+                new_path = collect_valid_dat(acc, target_dir=target_dir, stale_paths=stale, invalidate_cache=False)
                 if deduplicate:
                     existing_index[acc.user_code] = [new_path]
                 if was_existing:
@@ -475,10 +660,12 @@ def import_dat_items(
                         failed_dir=failed_dir,
                         source_bucket=target_bucket,
                         remove_source=False,
+                        invalidate_cache=False,
                     )
                 if len(errors) < 50:
                     errors.append({"filename": fname, "error": err_msg[:200]})
 
+    invalidate_vault_cache()
     return {
         "target_bucket": target_bucket,
         "target_dir": str(target_dir),
@@ -568,7 +755,145 @@ def import_from_folder(
                 pass
         res["source_removed"] = moved_src
     res["scanned_files"] = len(files)
+    invalidate_vault_cache()
     return res
+
+
+class FolderImportManager:
+    """Background folder importer so 300k-file folder scans never time out HTTP requests."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.running: bool = False
+        self.folder_path: str = ""
+        self.target_bucket: str = "accounts"
+        self.scanned_files: int = 0
+        self.processed: int = 0
+        self.imported: int = 0
+        self.updated: int = 0
+        self.invalid: int = 0
+        self.error: str = ""
+        self.started_at: float = 0.0
+        self.finished_at: float = 0.0
+
+    def start(
+        self,
+        folder_path: str,
+        target_bucket: str = "accounts",
+        recursive: bool = True,
+        move_files: bool = False,
+    ) -> None:
+        src_dir = Path(folder_path).expanduser()
+        if not src_dir.is_dir():
+            raise ValueError(f"ไม่พบโฟลเดอร์: {folder_path}")
+        if target_bucket not in ("accounts", "inbox"):
+            raise ValueError("target_bucket must be 'accounts' or 'inbox'")
+        target_dir = resolve_vault_dir(target_bucket)
+        if src_dir.resolve() == target_dir.resolve():
+            raise ValueError("โฟลเดอร์ต้นทางและปลายทางเป็นโฟลเดอร์เดียวกัน")
+
+        with self._lock:
+            if self.running:
+                raise RuntimeError("กำลังนำเข้าโฟลเดอร์อยู่แล้ว กรุณารอสักครู่")
+            self.running = True
+            self.folder_path = str(src_dir)
+            self.target_bucket = target_bucket
+            self.scanned_files = 0
+            self.processed = 0
+            self.imported = 0
+            self.updated = 0
+            self.invalid = 0
+            self.error = ""
+            self.started_at = time.time()
+            self.finished_at = 0.0
+
+        threading.Thread(
+            target=self._run,
+            args=(src_dir, target_bucket, target_dir, recursive, move_files),
+            daemon=True,
+        ).start()
+
+    def _run(
+        self,
+        src_dir: Path,
+        target_bucket: str,
+        target_dir: Path,
+        recursive: bool,
+        move_files: bool,
+    ) -> None:
+        try:
+            files = iter_dat_files(src_dir, recursive=recursive, sort=False)
+            with self._lock:
+                self.scanned_files = len(files)
+
+            target_dir.mkdir(parents=True, exist_ok=True)
+            existing_index = build_user_code_index(target_dir)
+
+            for p in files:
+                try:
+                    raw = p.read_bytes()
+                    if len(raw) > MAX_DAT_IMPORT_BYTES:
+                        with self._lock:
+                            self.processed += 1
+                        continue
+                    for fname, payload_bytes in _parse_single_or_multiline(p.name, raw):
+                        try:
+                            acc = PesDatAccount.from_bytes(payload_bytes, file_path=fname)
+                            stale = existing_index.get(acc.user_code)
+                            was_existing = bool(stale)
+                            new_path = collect_valid_dat(acc, target_dir=target_dir, stale_paths=stale, invalidate_cache=False)
+                            existing_index[acc.user_code] = [new_path]
+                            with self._lock:
+                                if was_existing:
+                                    self.updated += 1
+                                else:
+                                    self.imported += 1
+                        except Exception as exc:
+                            quarantine_failed_dat(
+                                reason_code="BAD_FILE",
+                                error_detail=str(exc),
+                                raw_bytes=payload_bytes,
+                                original_name=fname,
+                                failed_dir=DEFAULT_FAILED_DIR,
+                                source_bucket=target_bucket,
+                                remove_source=False,
+                                invalidate_cache=False,
+                            )
+                            with self._lock:
+                                self.invalid += 1
+                    if move_files:
+                        try:
+                            p.unlink()
+                            _prune_empty_parents(p, src_dir)
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+                with self._lock:
+                    self.processed += 1
+        except Exception as exc:
+            with self._lock:
+                self.error = str(exc)
+        finally:
+            invalidate_vault_cache()
+            with self._lock:
+                self.running = False
+                self.finished_at = time.time()
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "running": self.running,
+                "folder_path": self.folder_path,
+                "target_bucket": self.target_bucket,
+                "scanned_files": self.scanned_files,
+                "processed": self.processed,
+                "imported": self.imported,
+                "updated": self.updated,
+                "invalid": self.invalid,
+                "error": self.error,
+                "elapsed_sec": round((self.finished_at or time.time()) - self.started_at, 1) if self.started_at else 0.0,
+            }
 
 
 def pull_from_adb(
@@ -668,7 +993,7 @@ def restore_failed_items(
                     source_root=failed_dir,
                 )
                 existing_index[acc.user_code] = [new_path]
-                rel_key = fp.relative_to(failed_dir.resolve()).as_posix()
+                rel_key = fp.resolve().relative_to(failed_dir.resolve()).as_posix()
                 manifest.pop(rel_key, None)
                 manifest.pop(fp.name, None)
                 restored += 1
@@ -676,6 +1001,7 @@ def restore_failed_items(
                 unparseable += 1
         _save_failed_manifest(manifest, failed_dir)
 
+    invalidate_vault_cache()
     return {"restored": restored, "unparseable": unparseable, "target_bucket": target_bucket}
 
 
@@ -721,6 +1047,7 @@ def delete_vault_items(
                     manifest.pop(key, None)
             _save_failed_manifest(manifest, target_dir)
 
+    invalidate_vault_cache()
     return {"deleted": deleted, "bucket": bucket}
 
 
@@ -751,7 +1078,7 @@ def build_vault_zip(
         filtered = _filter_vault_items(info["items"], search=search, min_coin=min_coin)
         paths = []
         for item in filtered:
-            fp = _safe_resolve_child(target_dir, item["filename"])
+            fp = item.get("_path") or _safe_resolve_child(target_dir, item["filename"])
             if fp.is_file():
                 paths.append((fp, item["filename"]))
 

@@ -441,6 +441,55 @@ class TestDatVaultAndFiltering(unittest.TestCase):
         self.assertTrue((self.failed_dir / "[ERR_BANNED]-NESTBAD.dat").is_file())
         self.assertTrue((self.failed_dir / "[BAD_FILE]-corrupt_nested.dat").is_file())
 
+    def test_fast_scan_pagination_cache_and_bg_import(self) -> None:
+        # Simulate large-vault mode (> FAST_SCAN_THRESHOLD) and verify paginated hydration + caching + bg import
+        src_bulk = self.base / "bulk_src"
+        (src_bulk / "sub1").mkdir(parents=True)
+        for i in range(12):
+            acc, raw = _make_dat(f"BULK{i:03d}", 1000 + i)
+            (src_bulk / "sub1" / f"[{i * 10}]-BULK{i:03d}.dat").write_bytes(raw)
+
+        client = TestClient(server.app)
+        bg = client.post(
+            "/api/vault/import-folder-bg",
+            json={"folder_path": str(src_bulk), "target_bucket": "accounts", "recursive": True, "move_files": False},
+        )
+        self.assertEqual(bg.status_code, 200)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            job = client.get("/api/vault/import-job").json()
+            if not job["running"]:
+                break
+            time.sleep(0.05)
+        self.assertFalse(job["running"])
+        self.assertEqual(job["imported"], 12)
+
+        with patch.object(dat_vault, "FAST_SCAN_THRESHOLD", 5):
+            dat_vault.invalidate_vault_cache()
+            stats = dat_vault.get_vault_stats(refresh=True)
+            self.assertEqual(stats["accounts_total"], 12)
+            self.assertEqual(stats["accounts_coins"], sum(i * 10 for i in range(12)))
+            self.assertEqual(stats["accounts_max_coin"], 110)
+            self.assertTrue(stats["fast_mode"])
+
+            # Only the 4 paginated items should be parsed/hydrated
+            page1 = client.get("/api/vault/items?bucket=accounts&limit=4&offset=0").json()
+            self.assertTrue(page1["fast_mode"])
+            self.assertEqual(page1["filtered_total"], 12)
+            self.assertEqual(len(page1["items"]), 4)
+            self.assertEqual(page1["items"][0]["coin"], 110)
+            self.assertEqual(page1["items"][0]["user_code"], "BULK011")
+
+            page2 = client.get("/api/vault/items?bucket=accounts&limit=4&offset=4&min_coin=50").json()
+            self.assertEqual(page2["filtered_total"], 7)  # 50..110
+            self.assertEqual(len(page2["items"]), 3)
+
+            zbytes, zcnt = dat_vault.build_vault_zip("accounts", min_coin=80)
+            self.assertEqual(zcnt, 4)  # 80, 90, 100, 110
+
+            counts = dat_vault.get_cached_bucket_counts(self.accounts_dir, self.failed_dir, self.inbox_dir, refresh=True)
+            self.assertEqual(counts["accounts_total"], 12)
+
     def test_html_dom_refs_valid(self) -> None:
         import re
         html = (ROOT / "pes_api" / "web" / "index.html").read_text(encoding="utf-8")
