@@ -1,6 +1,5 @@
 @echo off
 setlocal enabledelayedexpansion
-chcp 65001 >nul 2>&1
 title PES ID API Web Dashboard
 cd /d "%~dp0"
 
@@ -25,7 +24,7 @@ pause
 exit /b 0
 
 :missing_deps
-echo [WARN] ยังไม่ได้ติดตั้งแพ็กเกจ (uvicorn / fastapi) - กำลังเรียก install.bat ให้อัตโนมัติ...
+echo [WARN] Missing packages (uvicorn / fastapi) - running install.bat automatically...
 echo.
 if exist "%~dp0install.bat" call "%~dp0install.bat" --no-pause
 !PY_CMD! -c "import uvicorn, fastapi" >nul 2>&1
@@ -37,11 +36,11 @@ exit /b 0
 
 :deps_still_missing
 echo.
-echo [ERROR] กรุณารัน install.bat ให้สำเร็จก่อนเปิด run_api.bat
+echo [ERROR] Please run install.bat first before launching run_api.bat.
 pause
 exit /b 1
 
 :no_py
-echo [ERROR] ไม่พบ Python ในเครื่อง กรุณาติดตั้ง Python 3.10+ แล้วรัน install.bat
+echo [ERROR] Python not found. Install Python 3.10+ and run install.bat.
 pause
 exit /b 1

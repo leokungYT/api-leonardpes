@@ -1,22 +1,18 @@
 @echo off
 setlocal enabledelayedexpansion
-chcp 65001 >nul 2>&1
+title PES ID API - Auto Update
 
 :: =========================================================
 ::  PES ID API (api-leonardpes) - Auto Update (ZIP)
 ::  repo: https://github.com/leokungYT/api-leonardpes   branch: main
 :: =========================================================
-::  วิธีใช้: ดับเบิลคลิก UPDATE.bat ในโฟลเดอร์โปรเจกต์ (ที่มี run_api.bat และ pes_api\)
-::          หรือรัน "UPDATE.bat force" เพื่อบังคับอัปเดตซ้ำ
+::  Usage:
+::    Double-click UPDATE.bat in the project root folder
+::    UPDATE.bat force = force update even if commit matches
 ::
-::  วิธีทำงาน: โหลด ZIP ของ branch main -> แตก -> robocopy ทับ
-::    - ไม่ต้องมี git ไม่ต้อง clone ไม่ต้อง login
-::    - ไฟล์บัญชี (.dat), failed, inbox, proxy และข้อมูลที่จับมาไม่ถูกเขียนทับ
-::
-::  NOTE สำหรับคนแก้ไฟล์นี้:
-::    ห้ามเขียน if (...) ที่มีหลายบรรทัดซ้อนกัน cmd.exe จะกินบรรทัด
-::    ถัดไปหายไปเงียบ ๆ - ใช้ goto กับ label แทน
-::    ห้ามเขียนทับ UPDATE.bat เองระหว่างรัน - ดู SKIP ที่ robocopy
+::  NOTE:
+::    Never use nested multi-line if (...) blocks in cmd.exe.
+::    Use goto :label instead. Never overwrite UPDATE.bat while running.
 :: =========================================================
 
 set "REPO_OWNER=leokungYT"
@@ -39,14 +35,14 @@ echo.
 
 :: ---- 0 - must be the project folder ----
 if not exist "%~dp0pes_api\server.py" goto :not_project
-echo [INFO] โปรเจกต์: %CD%
+echo [INFO] Project: %CD%
 echo.
 
-:: ---- 1 - kill whatever holds the files open ----
-echo [1/6] ปิดโปรเซสที่อาจล็อกไฟล์...
+:: ---- 1 - kill processes holding files open ----
+echo [1/6] Stopping running Python processes...
 tasklist /FI "IMAGENAME eq python.exe" 2>nul | findstr /I "python.exe" >nul
 if !ERRORLEVEL! NEQ 0 goto :kill_pythonw
-echo        พบ python.exe - ปิด...
+echo        Stopping python.exe...
 taskkill /F /IM python.exe >nul 2>&1
 
 :kill_pythonw
@@ -55,14 +51,14 @@ taskkill /F /IM py.exe >nul 2>&1
 timeout /t 2 /nobreak >nul 2>&1
 echo.
 
-:: ---- 2 - current version, for the "anything new?" check ----
-set "OLD_STAMP=(ไม่ทราบ)"
+:: ---- 2 - current version check ----
+set "OLD_STAMP=(unknown)"
 if exist "%STAMP_FILE%" for /f "usebackq delims=" %%s in ("%STAMP_FILE%") do set "OLD_STAMP=%%s"
-echo [2/6] เวอร์ชันปัจจุบัน: !OLD_STAMP!
+echo [2/6] Current version: !OLD_STAMP!
 echo.
 
-:: ---- 2b - check latest commit SHA ----
-echo        เช็คว่ามีของใหม่ไหม...
+:: ---- 2b - check remote commit SHA ----
+echo        Checking remote commit...
 set "REMOTE_SHA="
 curl -s -H "User-Agent: pes-api-updater" --connect-timeout 8 --max-time 15 "%REPO_API%" -o "%TEMP%\pes_sha.json" >nul 2>&1
 if not exist "%TEMP%\pes_sha.json" goto :sha_unknown
@@ -83,25 +79,25 @@ findstr /C:"!REMOTE_SHA!" "%STAMP_FILE%" >nul 2>&1
 if !ERRORLEVEL! EQU 0 goto :up_to_date
 
 :need_update
-if defined REMOTE_SHA echo        พบของใหม่: !REMOTE_SHA!
+if defined REMOTE_SHA echo        New commit found: !REMOTE_SHA!
 echo.
 goto :do_backup
 
 :up_to_date
 echo.
 echo ============================================
-echo    ไม่มีอะไรใหม่ - เป็นเวอร์ชันล่าสุดอยู่แล้ว
+echo    Already up to date
 echo ============================================
 echo    commit: !REMOTE_SHA!
-echo    (ถ้าต้องการบังคับอัปเดตซ้ำ: UPDATE.bat force)
+echo    (Run "UPDATE.bat force" to re-apply anyway)
 echo.
 pause
 exit /b 0
 
 :do_backup
 
-:: ---- 3 - back up files people hand-edit ----
-echo [3/6] สำรองไฟล์สำคัญ...
+:: ---- 3 - backup hand-edited files ----
+echo [3/6] Backing up key files...
 set "BACKUP="
 for /f "delims=" %%t in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd_HHmmss" 2^>nul') do set "BACKUP=backup_%%t"
 if not defined BACKUP set "BACKUP=backup_latest"
@@ -109,6 +105,7 @@ if exist "%BACKUP%" rd /s /q "%BACKUP%" >nul 2>&1
 mkdir "%BACKUP%" >nul 2>&1
 if exist "run_api.bat" copy /Y "run_api.bat" "%BACKUP%\" >nul 2>&1
 if exist "create_ids.bat" copy /Y "create_ids.bat" "%BACKUP%\" >nul 2>&1
+if exist "install.bat" copy /Y "install.bat" "%BACKUP%\" >nul 2>&1
 if exist "pes_api\protocol.json" (mkdir "%BACKUP%\pes_api" >nul 2>&1 & copy /Y "pes_api\protocol.json" "%BACKUP%\pes_api\" >nul 2>&1)
 if exist "pes_api\web\index.html" (mkdir "%BACKUP%\pes_api\web" >nul 2>&1 & copy /Y "pes_api\web\index.html" "%BACKUP%\pes_api\web\" >nul 2>&1)
 if exist "pes_api\server.py" (if not exist "%BACKUP%\pes_api" mkdir "%BACKUP%\pes_api" >nul 2>&1)
@@ -119,13 +116,13 @@ if exist "pes_api\flows\dat_vault.py" copy /Y "pes_api\flows\dat_vault.py" "%BAC
 echo        ^> %BACKUP%
 echo.
 
-:: ---- 4 - download ----
-echo [4/6] ดาวน์โหลดเวอร์ชันล่าสุด...
+:: ---- 4 - download ZIP ----
+echo [4/6] Downloading latest release ZIP...
 if exist "%ZIP_NAME%" del /q "%ZIP_NAME%" >nul 2>&1
 
 nslookup codeload.github.com >nul 2>&1
 if !ERRORLEVEL! EQU 0 goto :dns_ok
-echo        [DNS] codeload.github.com ไม่ตอบ - flush แล้วลองใหม่
+echo        [DNS] codeload.github.com not responding - flushing DNS...
 ipconfig /flushdns >nul 2>&1
 timeout /t 2 /nobreak >nul 2>&1
 
@@ -137,23 +134,23 @@ if not exist "%ZIP_NAME%" goto :dl_ps
 for %%A in ("%ZIP_NAME%") do set "DL_SIZE=%%~zA"
 if !DL_SIZE! LSS 10000 goto :dl_ps
 set "DL_OK=1"
-echo        ดาวน์โหลดแล้ว ^(!DL_SIZE! bytes^)
+echo        Downloaded ^(!DL_SIZE! bytes^)
 goto :dl_done
 
 :dl_ps
-echo        curl ไม่สำเร็จ - ลอง PowerShell...
+echo        curl failed - trying PowerShell...
 powershell -NoProfile -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; try { Invoke-WebRequest -Uri '%REPO_ZIP%' -OutFile '%ZIP_NAME%' -UseBasicParsing -TimeoutSec 90; exit 0 } catch { exit 1 }" >nul 2>&1
 if !ERRORLEVEL! NEQ 0 goto :dl_failed
 if not exist "%ZIP_NAME%" goto :dl_failed
 for %%A in ("%ZIP_NAME%") do set "DL_SIZE=%%~zA"
 if !DL_SIZE! LSS 10000 goto :dl_failed
 set "DL_OK=1"
-echo        ดาวน์โหลดแล้ว ^(PowerShell - !DL_SIZE! bytes^)
+echo        Downloaded ^(PowerShell - !DL_SIZE! bytes^)
 
 :dl_done
 
 :: ---- 5 - extract ----
-echo [5/6] แตกไฟล์...
+echo [5/6] Extracting archive...
 if exist "%EXTRACT_DIR%" rd /s /q "%EXTRACT_DIR%" >nul 2>&1
 powershell -NoProfile -Command "Expand-Archive -Path '%ZIP_NAME%' -DestinationPath '%EXTRACT_DIR%' -Force" >nul 2>&1
 if not exist "%EXTRACT_DIR%" goto :extract_failed
@@ -166,8 +163,7 @@ echo        ^> %SRC%
 echo.
 
 :: ---- 6 - copy over ----
-:: Never replace UPDATE.bat itself or local account/proxy/capture directories.
-echo [6/6] เขียนทับไฟล์...
+echo [6/6] Updating project files...
 robocopy "%SRC%" "%CD%" /E /IS /NJH /NJS /NP /R:2 /W:1 ^
     /XD ".git" "%BACKUP%" "%EXTRACT_DIR%" ^
         "accounts" "accounts_failed" "accounts_inbox" ^
@@ -183,18 +179,17 @@ robocopy "%SRC%" "%CD%" /E /IS /NJH /NJS /NP /R:2 /W:1 ^
         "UPDATE.bat" ".update_stamp" >nul 2>&1
 set "RC=!ERRORLEVEL!"
 
-:: robocopy: 0-7 = success (8+ = some files failed)
 if !RC! GEQ 8 goto :copy_partial
-echo        เขียนทับเรียบร้อย
+echo        Files updated successfully.
 
-:: ---- repair line endings: GitHub zips can be LF-only and LF .bat will not run ----
+:: ---- repair CRLF on .bat / .cmd ----
 powershell -NoProfile -Command "$ErrorActionPreference='SilentlyContinue'; Get-ChildItem '%CD%' -Recurse -Include *.bat,*.cmd | Where-Object { $_.FullName -notmatch '\\(\.git|backup_|_update_unpack)\\' } | ForEach-Object { try { $b=[IO.File]::ReadAllBytes($_.FullName); $need=$false; for($i=0;$i -lt $b.Length;$i++){ if($b[$i] -eq 10 -and ($i -eq 0 -or $b[$i-1] -ne 13)){ $need=$true; break } }; if($need){ $o=New-Object System.Collections.Generic.List[byte]; for($i=0;$i -lt $b.Length;$i++){ if($b[$i] -eq 10 -and ($i -eq 0 -or $b[$i-1] -ne 13)){ $o.Add(13) }; $o.Add($b[$i]) }; [IO.File]::WriteAllBytes($_.FullName,$o.ToArray()) } } catch {} }" >nul 2>&1
 
 :: ---- stamp + cleanup ----
 if defined REMOTE_SHA (
-    echo !REMOTE_SHA!  ^|  อัปเดต %DATE% %TIME% ^(ZIP^) > "%STAMP_FILE%"
+    echo !REMOTE_SHA!  ^|  Updated %DATE% %TIME% ^(ZIP^) > "%STAMP_FILE%"
 ) else (
-    echo unknown  ^|  อัปเดต %DATE% %TIME% ^(ZIP^) > "%STAMP_FILE%"
+    echo unknown  ^|  Updated %DATE% %TIME% ^(ZIP^) > "%STAMP_FILE%"
 )
 del /q "%ZIP_NAME%" >nul 2>&1
 rd /s /q "%EXTRACT_DIR%" >nul 2>&1
@@ -202,22 +197,23 @@ call :prune_backups
 
 echo.
 echo ============================================
-echo    อัปเดตสำเร็จ
+echo    Update Complete
 echo ============================================
-echo    สำรองไฟล์เดิมไว้ที่: %BACKUP%
-echo    (ถ้าเคยแก้ Client Version / App Hash เอง ดูคืนได้จาก %BACKUP%\pes_api\protocol.json)
+echo    Backup folder: %BACKUP%
+echo    (Custom protocol.json backup: %BACKUP%\pes_api\protocol.json)
 echo.
-echo    เริ่มใช้งาน: ดับเบิลคลิก run_api.bat
-echo    ถ้าเบราว์เซอร์โชว์หน้าเก่า: กด Ctrl+F5
+echo    If new packages were added: run install.bat
+echo    Start Dashboard:            double-click run_api.bat
+echo    If browser shows old UI:    press Ctrl+F5
 echo.
 pause
 exit /b 0
 
 :: ---------------------------------------------------------
 :not_project
-echo [ERROR] ไม่พบ pes_api\server.py ในโฟลเดอร์นี้
+echo [ERROR] pes_api\server.py not found in this folder.
 echo.
-echo   วาง UPDATE.bat ไว้ในโฟลเดอร์โปรเจกต์ที่มี run_api.bat และ pes_api\
+echo   Place UPDATE.bat in the project root containing run_api.bat and pes_api\
 echo.
 pause
 exit /b 1
@@ -225,11 +221,11 @@ exit /b 1
 :dl_failed
 echo.
 echo ============================================
-echo   [ERROR] ดาวน์โหลดไม่สำเร็จ
+echo   [ERROR] Download Failed
 echo ============================================
-echo   1. เน็ตหลุด / DNS พัง - ipconfig /flushdns แล้วรันใหม่
-echo   2. VPN ค้าง - ปิด VPN แล้วลองใหม่
-echo   3. repo ถูกตั้งเป็น private หรือเปลี่ยนชื่อ/branch - ตรวจ REPO_OWNER / REPO_NAME / REPO_BRANCH ด้านบนของ UPDATE.bat
+echo   1. Check network / DNS - try: ipconfig /flushdns
+echo   2. Disable VPN and retry
+echo   3. Verify REPO_OWNER / REPO_NAME / REPO_BRANCH at top of UPDATE.bat
 echo.
 if exist "%ZIP_NAME%" del /q "%ZIP_NAME%" >nul 2>&1
 if exist "%BACKUP%" rd /s /q "%BACKUP%" >nul 2>&1
@@ -238,7 +234,7 @@ exit /b 1
 
 :extract_failed
 echo.
-echo [ERROR] แตกไฟล์ไม่สำเร็จ - ZIP อาจเสีย หรือโครงสร้างโฟลเดอร์ไม่ตรง
+echo [ERROR] Extraction failed - ZIP may be corrupt or invalid layout.
 echo.
 if exist "%ZIP_NAME%" del /q "%ZIP_NAME%" >nul 2>&1
 if exist "%EXTRACT_DIR%" rd /s /q "%EXTRACT_DIR%" >nul 2>&1
@@ -249,12 +245,12 @@ exit /b 1
 :copy_partial
 echo.
 echo ============================================
-echo   [ERROR] เขียนทับไม่ครบ ^(robocopy !RC!^)
+echo   [ERROR] Partial Copy ^(robocopy !RC!^)
 echo ============================================
-echo   มีไฟล์ที่ก๊อปไม่ได้ ส่วนใหญ่เพราะยังเปิดโปรแกรมอยู่
-echo   ปิดหน้าต่างบอท/panel ทุกตัว แล้วรันไฟล์นี้ใหม่
+echo   Some files could not be overwritten (likely locked by a running process).
+echo   Close all bot/panel windows and run UPDATE.bat again.
 echo.
-echo   สำรองของเดิมไว้ที่: %BACKUP%
+echo   Backup saved at: %BACKUP%
 echo.
 pause
 exit /b 1
