@@ -28,7 +28,7 @@ echo [INFO] โฟลเดอร์: %CD%
 set "PY_CMD="
 where py >nul 2>&1
 if !ERRORLEVEL! NEQ 0 goto :try_python
-py -V >nul 2>&1
+py -c "import sys; print(sys.executable)" >nul 2>&1
 if !ERRORLEVEL! NEQ 0 goto :try_python
 set "PY_CMD=py"
 goto :python_found
@@ -36,7 +36,7 @@ goto :python_found
 :try_python
 where python >nul 2>&1
 if !ERRORLEVEL! NEQ 0 goto :no_python
-python -V >nul 2>&1
+python -c "import sys; print(sys.executable)" >nul 2>&1
 if !ERRORLEVEL! NEQ 0 goto :no_python
 set "PY_CMD=python"
 
@@ -52,25 +52,38 @@ if /I "%~1"=="upgrade" set "PIP_OPT=--upgrade"
 :: ---- 2 - ensure pip and upgrade pip ----
 echo [2/4] ตรวจสอบและอัปเดต pip...
 !PY_CMD! -m ensurepip --upgrade >nul 2>&1
-!PY_CMD! -m pip install --upgrade pip
-if !ERRORLEVEL! NEQ 0 goto :pip_warn
-goto :pip_ok
-
-:pip_warn
-echo [WARN] อัปเดต pip ไม่สำเร็จ - จะลองติดตั้งแพ็กเกจต่อด้วย pip ที่มีอยู่
-
-:pip_ok
+!PY_CMD! -m pip install --upgrade pip >nul 2>&1
+if !ERRORLEVEL! NEQ 0 !PY_CMD! -m pip install --user --upgrade pip >nul 2>&1
 echo.
 
-:: ---- 3 - install all required packages from requirements.txt ----
+:: ---- 3 - install packages (requirements.txt -> core fallback -> --user fallback) ----
 echo [3/4] ติดตั้งแพ็กเกจหลักจาก requirements.txt...
 !PY_CMD! -m pip install !PIP_OPT! -r "%~dp0requirements.txt"
-if !ERRORLEVEL! NEQ 0 goto :install_failed
-echo.
+if !ERRORLEVEL! EQU 0 goto :install_extra
 
+echo.
+echo [WARN] ติดตั้งแบบรวมไม่สำเร็จ - ลองติดตั้งแพ็กเกจหลักทีละส่วน (ไม่รวมตัวเสริม)...
+set "CORE_PKGS=fastapi uvicorn requests[socks] PySocks msgpack zstandard cryptography pydantic"
+!PY_CMD! -m pip install !PIP_OPT! !CORE_PKGS!
+if !ERRORLEVEL! EQU 0 goto :try_mitm_opt
+
+echo [WARN] ลองติดตั้งด้วยโหมด --user (สำหรับเครื่องที่ไม่มีสิทธิ์ Admin)...
+!PY_CMD! -m pip install --user !PIP_OPT! !CORE_PKGS!
+if !ERRORLEVEL! NEQ 0 goto :install_failed
+
+:try_mitm_opt
+echo.
+echo        ลองติดตั้งแพ็กเกจเสริม (mitmproxy)...
+!PY_CMD! -m pip install !PIP_OPT! mitmproxy >nul 2>&1
+if !ERRORLEVEL! NEQ 0 !PY_CMD! -m pip install --user !PIP_OPT! mitmproxy >nul 2>&1
+if !ERRORLEVEL! NEQ 0 echo [WARN] mitmproxy ติดตั้งไม่สำเร็จ (ใช้งาน HTTP/ADB/Vault ได้ปกติ ยกเว้นคำสั่ง capture)
+
+:install_extra
+echo.
 echo        ติดตั้งแพ็กเกจเสริม (capstone สำหรับ disasm_so)...
-!PY_CMD! -m pip install !PIP_OPT! capstone
-if !ERRORLEVEL! NEQ 0 echo [WARN] แพ็กเกจเสริม capstone ติดตั้งไม่สำเร็จ (ไม่กระทบการใช้งานหลัก)
+!PY_CMD! -m pip install !PIP_OPT! capstone >nul 2>&1
+if !ERRORLEVEL! NEQ 0 !PY_CMD! -m pip install --user !PIP_OPT! capstone >nul 2>&1
+if !ERRORLEVEL! NEQ 0 echo [WARN] capstone ติดตั้งไม่สำเร็จ (ไม่กระทบการใช้งานหลัก)
 echo.
 
 :: ---- 4 - verify imports & prepare runtime folders ----
@@ -80,7 +93,7 @@ if not exist "%~dp0accounts_failed" mkdir "%~dp0accounts_failed" >nul 2>&1
 if not exist "%~dp0accounts_inbox" mkdir "%~dp0accounts_inbox" >nul 2>&1
 if not exist "%~dp0bin" mkdir "%~dp0bin" >nul 2>&1
 
-!PY_CMD! -c "import fastapi, uvicorn, requests, socks, msgpack, zstandard, cryptography, mitmproxy, pydantic, pes_api.server; print('       [OK] Import ผ่านครบทุกตัว!')"
+!PY_CMD! -c "import fastapi, uvicorn, requests, socks, msgpack, zstandard, cryptography, pydantic, pes_api.server; print('       [OK] Import ผ่านครบทุกตัว!')"
 if !ERRORLEVEL! NEQ 0 goto :verify_failed
 
 echo.
@@ -116,11 +129,12 @@ exit /b 1
 :install_failed
 echo.
 echo ============================================
-echo   [ERROR] ติดตั้งแพ็กเกจจาก requirements.txt ไม่สำเร็จ
+echo   [ERROR] ติดตั้งแพ็กเกจหลักไม่สำเร็จ
 echo ============================================
 echo   แนวทางแก้ไข:
 echo   1. ตรวจสอบการเชื่อมต่ออินเทอร์เน็ต / ปิด VPN ชั่วคราว
-echo   2. ลองรัน cmd เป็น Administrator แล้วเปิด install.bat ใหม่
+echo   2. ตรวจสอบว่าติดตั้ง Python 3.10 - 3.12 (64-bit) และเปิด Add to PATH แล้ว
+echo   3. ลองรัน cmd เป็น Administrator แล้วเปิด install.bat ใหม่
 echo.
 if /I "%~1"=="--no-pause" exit /b 1
 pause
@@ -129,7 +143,7 @@ exit /b 1
 :verify_failed
 echo.
 echo [ERROR] ติดตั้งเสร็จแล้วแต่ import บางโมดูลไม่ผ่าน
-echo         ลองปิด terminal แล้วเปิดใหม่อีกครั้ง
+echo         หากในเครื่องมี Python หลายเวอร์ชัน ลองรัน: %PY_CMD% -m pip install -r requirements.txt
 echo.
 if /I "%~1"=="--no-pause" exit /b 1
 pause

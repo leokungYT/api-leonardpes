@@ -1,0 +1,7 @@
+# Preserve Windows CRLF line endings for batch files in GitHub ZIP downloads
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.py text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.md text eol=lf
