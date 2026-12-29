@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from ..analysis.extract_endpoints import summarize_capture
 from ..models.dat_account import DEFAULT_DAT_VERSION, PesDatAccount
 from .entry_template import build_myclub_entry_payload
+from .player_db import resolve_players
 
 DEFAULT_PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "protocol.json"
 
@@ -738,4 +739,397 @@ class PesHttpClient:
             "gp": gp,
             "presents_claimed": presents_claimed,
             "daily_done": daily_done,
+        }
+
+    def get_team_players(self, account: PesDatAccount) -> Dict[str, Any]:
+        """Login with ``account`` and return resolved squad/club player list."""
+        self.ensure_ready()
+        rqid = random.randint(1000000000, 3999999999)
+        login_res = self._post_gate(
+            self.config.login_path or "/pes22/gate/gate_CMD_LOGIN.php",
+            {
+                "msgid": "CMD_LOGIN",
+                "rqid": rqid,
+                "user_id": int(account.user_id),
+                "session_id": "",
+                "auth_code": account.auth_code,
+                "my_platform": "ANDROID",
+                "s_keyword": self.config.s_keyword,
+                "hash": self.config.app_hash,
+                "client_version": self.config.client_version,
+                "platform": "ANDROID",
+                "device": {"device_identifier": secrets.token_hex(32)},
+                "lang": "US",
+                "country_code": [],
+                "region": "REGION_US",
+                "pcspec": "NotImplement",
+                "cross_platform_option": "NO",
+                "is_disable_sharing": "NO",
+                "os_version": "12",
+                "model_name": "SM-A5560",
+                "gpu_name": "Adreno (TM) 640",
+                "soc_name": "unknown",
+                "is_rooting": "NO",
+                "phy_mem_used_mib": 1154,
+                "phy_mem_available_mib": 2973,
+                "app_storage_used_mib": 5962,
+                "app_storage_available_mib": 115458,
+                "data_storage_used_mib": 5962,
+                "data_storage_available_mib": 115458,
+                "payment_store_link_send_info": {"country_code": ""},
+                "is_savedata_existing": "NO",
+            },
+        )
+        res_code = str(login_res.get("result") or "")
+        if res_code != "NOERR":
+            raise PesApiError("CMD_LOGIN", res_code)
+
+        ei = login_res.get("entry_info") or {}
+        gpl = ei.get("gameplayer_list") or []
+        main_squad_id = ei.get("main_squad_id")
+        main_serials = set()
+        for sq in ei.get("squad_list") or []:
+            if main_squad_id is None or sq.get("squad_id") == main_squad_id:
+                for sp in (sq.get("squad_data") or {}).get("player_list") or []:
+                    ser = (sp.get("gameplayer_id") or {}).get("serial")
+                    if ser:
+                        main_serials.add(int(ser))
+                break
+
+        pids = [int((p.get("gameplayer_id") or {}).get("id") or 0) for p in gpl]
+        resolved = resolve_players(pids)
+
+        players: List[Dict[str, Any]] = []
+        for p in gpl:
+            gp_id = p.get("gameplayer_id") or {}
+            pid = int(gp_id.get("id") or 0)
+            serial = int(gp_id.get("serial") or 0)
+            info = resolved.get(pid, {"name": f"Player #{pid}", "ovr": 0, "card_type": "STANDARD"})
+            rarity = int(p.get("default_rarity") or 0)
+            raw_type = str(p.get("type") or "NORMAL")
+            card_type = info.get("card_type") or raw_type
+            lvl = p.get("level_info") or {}
+            players.append({
+                "id": pid,
+                "name": info["name"],
+                "ovr": int(info.get("ovr") or 0),
+                "stars": rarity + 1,
+                "rarity": rarity,
+                "type": card_type,
+                "level": int(lvl.get("level") or 1),
+                "level_limit": int(lvl.get("level_limit") or 1),
+                "uniform_number": int(p.get("uniform_number") or 0),
+                "in_main_squad": serial in main_serials,
+                "is_lock": p.get("is_lock") == "YES",
+            })
+
+        players.sort(key=lambda x: (x["type"] not in ("NORMAL", "STANDARD"), x["rarity"], x["ovr"]), reverse=True)
+        coins = int((login_res.get("coin_info") or {}).get("coin") or 0)
+        gp = int(login_res.get("gp") or 0)
+        special_count = sum(1 for x in players if x["rarity"] >= 3 or x["type"] not in ("NORMAL", "STANDARD"))
+
+        return {
+            "user_code": account.user_code,
+            "user_id": int(account.user_id),
+            "coins": coins,
+            "gp": gp,
+            "total_players": len(players),
+            "special_count": special_count,
+            "players": players,
+        }
+
+    def _open_session(self, account: PesDatAccount) -> Dict[str, Any]:
+        """Perform ``CMD_LOGIN`` -> ``CMD_GET_MAINMENU_INFO`` and return active session state."""
+        self.ensure_ready()
+        rqid = random.randint(1000000000, 3999999999)
+        login_res = self._post_gate(
+            self.config.login_path or "/pes22/gate/gate_CMD_LOGIN.php",
+            {
+                "msgid": "CMD_LOGIN",
+                "rqid": rqid,
+                "user_id": int(account.user_id),
+                "session_id": "",
+                "auth_code": account.auth_code,
+                "my_platform": "ANDROID",
+                "s_keyword": self.config.s_keyword,
+                "hash": self.config.app_hash,
+                "client_version": self.config.client_version,
+                "platform": "ANDROID",
+                "device": {"device_identifier": secrets.token_hex(32)},
+                "lang": "US",
+                "country_code": [],
+                "region": "REGION_US",
+                "pcspec": "NotImplement",
+                "cross_platform_option": "NO",
+                "is_disable_sharing": "NO",
+                "os_version": "12",
+                "model_name": "SM-A5560",
+                "gpu_name": "Adreno (TM) 640",
+                "soc_name": "unknown",
+                "is_rooting": "NO",
+                "phy_mem_used_mib": 1154,
+                "phy_mem_available_mib": 2973,
+                "app_storage_used_mib": 5962,
+                "app_storage_available_mib": 115458,
+                "data_storage_used_mib": 5962,
+                "data_storage_available_mib": 115458,
+                "payment_store_link_send_info": {"country_code": ""},
+                "is_savedata_existing": "NO",
+            },
+        )
+        res_code = str(login_res.get("result") or "")
+        if res_code != "NOERR":
+            raise PesApiError("CMD_LOGIN", res_code)
+
+        session_id = str(login_res.get("session_id") or "").strip()
+        if not session_id:
+            raise PesApiError("CMD_LOGIN", "EMPTY_SESSION", "unknown_cmd_error", "CMD_LOGIN returned empty session_id")
+        auth_code = str(login_res.get("auth_code") or account.auth_code).strip()
+        uid = int(
+            (login_res.get("pes_user_info") or {}).get("user_id")
+            or login_res.get("user_id")
+            or account.user_id
+        )
+        rqid += 1
+        menu_res = self.get_mainmenu(uid, session_id, auth_code, rqid=rqid, is_first="YES")
+        if menu_res.get("result") != "NOERR":
+            raise PesApiError("CMD_GET_MAINMENU_INFO", str(menu_res.get("result") or "UNKNOWN"))
+        coins = int((menu_res.get("coin_info") or login_res.get("coin_info") or {}).get("coin") or 0)
+        gp = int(menu_res.get("gp") if menu_res.get("gp") is not None else (login_res.get("gp") or 0))
+        return {
+            "user_id": uid,
+            "session_id": session_id,
+            "auth_code": auth_code,
+            "rqid": rqid,
+            "login_res": login_res,
+            "menu_res": menu_res,
+            "coins": coins,
+            "gp": gp,
+        }
+
+    def get_live_agents(self, account: PesDatAccount) -> List[Dict[str, Any]]:
+        """Fetch active gacha agents/packs directly from Konami ``CMD_GET_MYCLUB_AGENTLIST``."""
+        sess = self._open_session(account)
+        rqid = sess["rqid"] + 1
+        res = self._post_gate(
+            "/pes22/gate/gate_CMD_GET_MYCLUB_AGENTLIST.php",
+            {
+                "msgid": "CMD_GET_MYCLUB_AGENTLIST",
+                "rqid": rqid,
+                "user_id": sess["user_id"],
+                "session_id": sess["session_id"],
+                "auth_code": sess["auth_code"],
+                "my_platform": "ANDROID",
+                "s_keyword": self.config.s_keyword,
+            },
+        )
+        if res.get("result") != "NOERR":
+            raise PesApiError("CMD_GET_MYCLUB_AGENTLIST", str(res.get("result") or "UNKNOWN"))
+
+        raw_agents = res.get("agent_list") or []
+        price_by_id: Dict[int, List[Dict[str, Any]]] = {}
+        for pr in res.get("agent_price_list") or []:
+            aid = int(pr.get("agent_id") or 0)
+            opts: List[Dict[str, Any]] = []
+            for opt in pr.get("price_list") or []:
+                pobj = opt.get("price") or {}
+                opts.append({
+                    "multiple_count": int(opt.get("multiple_count") or 1),
+                    "can_use_coin": pobj.get("can_use_coin") == "YES",
+                    "coin_price": int(pobj.get("coin_price") or 0),
+                    "can_use_gp": pobj.get("can_use_gp") == "YES",
+                    "gp_price": int(pobj.get("gp_price") or 0),
+                })
+            price_by_id[aid] = opts
+
+        pickup_ids: List[int] = []
+        for a in raw_agents:
+            plist = a.get("pickup_list") or a.get("banner_a_pickup_list") or []
+            for p in plist[:4]:
+                pid = int((p.get("gameplayer_id") or {}).get("id") or 0)
+                if pid > 0:
+                    pickup_ids.append(pid)
+        resolved = resolve_players(pickup_ids) if pickup_ids else {}
+
+        agents: List[Dict[str, Any]] = []
+        for a in raw_agents:
+            aid = int(a.get("agent_id") or 0)
+            prices = price_by_id.get(aid, [])
+            plist = a.get("pickup_list") or a.get("banner_a_pickup_list") or []
+            pickups = []
+            seen_p = set()
+            for p in plist[:6]:
+                pid = int((p.get("gameplayer_id") or {}).get("id") or 0)
+                if pid > 0 and pid not in seen_p:
+                    seen_p.add(pid)
+                    info = resolved.get(pid, {"name": f"Player #{pid}", "ovr": 0, "card_type": "HIGHLIGHT"})
+                    pickups.append({
+                        "id": pid,
+                        "name": info["name"],
+                        "ovr": int(info.get("ovr") or 0),
+                        "card_type": str(info.get("card_type") or "HIGHLIGHT"),
+                    })
+            rem = a.get("remaining_player_count")
+            rem_total = sum(int(x) for x in rem) if isinstance(rem, list) else None
+            base_c = a.get("base_player_count")
+            base_total = sum(int(x) for x in base_c) if isinstance(base_c, list) else int(a.get("player_list_total") or 0)
+            agents.append({
+                "agent_id": aid,
+                "title": str(a.get("title") or f"Agent #{aid}"),
+                "subcategory": str(a.get("subcategory") or ""),
+                "agent_type": str(a.get("agent_type") or ""),
+                "limit_count": int(a.get("limit_count") or 0),
+                "use_count": int(a.get("use_count") or 0),
+                "remaining_total": rem_total,
+                "base_total": base_total,
+                "can_reset": a.get("can_reset") == "YES",
+                "expiration_date": int(a.get("expiration_date") or 0),
+                "prices": prices,
+                "pickups": pickups,
+            })
+        return agents
+
+    def use_myclub_agent_multi(
+        self,
+        account: PesDatAccount,
+        agent_id: int,
+        rounds: int = 1,
+        count_per_round: int = 1,
+        buy_type: str = "BUY_BY_COIN",
+        stop_card_types: Optional[List[str]] = None,
+        stop_player_ids: Optional[List[int]] = None,
+    ) -> Dict[str, Any]:
+        """Login with ``account`` and spin ``agent_id`` for ``rounds`` (0 = until empty/out of funds)."""
+        sess = self._open_session(account)
+        uid = sess["user_id"]
+        sid = sess["session_id"]
+        ac = sess["auth_code"]
+        rqid = sess["rqid"]
+        coins = sess["coins"]
+        gp = sess["gp"]
+
+        # Parse initial entry_info players so we can merge newly pulled players into team_cache cleanly
+        ei = sess["login_res"].get("entry_info") or {}
+        existing_gpl = ei.get("gameplayer_list") or []
+        main_squad_id = ei.get("main_squad_id")
+        main_serials = set()
+        for sq in ei.get("squad_list") or []:
+            if main_squad_id is None or sq.get("squad_id") == main_squad_id:
+                for sp in (sq.get("squad_data") or {}).get("player_list") or []:
+                    ser = (sp.get("gameplayer_id") or {}).get("serial")
+                    if ser:
+                        main_serials.add(int(ser))
+                break
+
+        max_loops = max(1, min(30, rounds)) if rounds > 0 else 25
+        stop_ct_set = {c.upper() for c in (stop_card_types or []) if c}
+        stop_pid_set = {int(x) for x in (stop_player_ids or []) if int(x) > 0}
+
+        pulled_raw: List[Dict[str, Any]] = []
+        spins_done = 0
+        stop_reason = "completed"
+
+        for _ in range(max_loops):
+            rqid += 1
+            res = self._post_gate(
+                "/pes22/gate/gate_CMD_USE_MYCLUB_AGENT.php",
+                {
+                    "msgid": "CMD_USE_MYCLUB_AGENT",
+                    "rqid": rqid,
+                    "user_id": uid,
+                    "session_id": sid,
+                    "auth_code": ac,
+                    "my_platform": "ANDROID",
+                    "s_keyword": self.config.s_keyword,
+                    "agent_id": int(agent_id),
+                    "buy_type": buy_type,
+                    "gameplayer_id": {"id": 0, "serial": 0},
+                    "draft_id": 0,
+                    "count": int(count_per_round),
+                    "void_player_ticket_id": 0,
+                    "advertising_id": 0,
+                },
+            )
+            rc = str(res.get("result") or "UNKNOWN")
+            if rc != "NOERR":
+                if spins_done == 0:
+                    raise PesApiError("CMD_USE_MYCLUB_AGENT", rc)
+                stop_reason = rc
+                break
+
+            spins_done += 1
+            if res.get("coin_info") and res["coin_info"].get("coin") is not None:
+                coins = int(res["coin_info"]["coin"])
+            if res.get("gp") is not None:
+                gp = int(res["gp"])
+
+            batch_raw = [it.get("gameplayer") or it for it in (res.get("gameplayer_list") or [])]
+            pulled_raw.extend(batch_raw)
+
+            if stop_ct_set or stop_pid_set:
+                batch_pids = [int((gp_obj.get("gameplayer_id") or {}).get("id") or 0) for gp_obj in batch_raw]
+                batch_info = resolve_players(batch_pids)
+                hit_here = False
+                for pid in batch_pids:
+                    inf = batch_info.get(pid, {})
+                    ct = str(inf.get("card_type") or "").upper()
+                    if (stop_pid_set and pid in stop_pid_set) or (stop_ct_set and ct in stop_ct_set):
+                        hit_here = True
+                        break
+                if hit_here:
+                    stop_reason = "hit_target"
+                    break
+
+        all_raw = existing_gpl + pulled_raw
+        all_pids = [int((p.get("gameplayer_id") or {}).get("id") or 0) for p in all_raw]
+        resolved = resolve_players(all_pids)
+
+        def _fmt_player(p: Dict[str, Any]) -> Dict[str, Any]:
+            gp_id = p.get("gameplayer_id") or {}
+            pid = int(gp_id.get("id") or 0)
+            ser = int(gp_id.get("serial") or 0)
+            inf = resolved.get(pid, {"name": f"Player #{pid}", "ovr": 0, "card_type": "STANDARD"})
+            rarity = int(p.get("default_rarity") or 0)
+            lvl = p.get("level_info") or {}
+            return {
+                "id": pid,
+                "name": inf["name"],
+                "ovr": int(inf.get("ovr") or 0),
+                "stars": rarity + 1,
+                "rarity": rarity,
+                "type": inf.get("card_type") or str(p.get("type") or "NORMAL"),
+                "level": int(lvl.get("level") or 1),
+                "level_limit": int(lvl.get("level_limit") or 1),
+                "uniform_number": int(p.get("uniform_number") or 0),
+                "in_main_squad": ser in main_serials,
+                "is_lock": p.get("is_lock") == "YES",
+            }
+
+        pulled_players = [_fmt_player(p) for p in pulled_raw]
+        pulled_players.sort(key=lambda x: (x["type"] not in ("NORMAL", "STANDARD"), x["rarity"], x["ovr"]), reverse=True)
+
+        full_players = [_fmt_player(p) for p in all_raw]
+        full_players.sort(key=lambda x: (x["type"] not in ("NORMAL", "STANDARD"), x["rarity"], x["ovr"]), reverse=True)
+        special_count = sum(1 for x in full_players if x["rarity"] >= 3 or x["type"] not in ("NORMAL", "STANDARD"))
+
+        updated_acc = PesDatAccount(
+            auth_code=ac,
+            user_code=account.user_code,
+            user_id=uid,
+            version=account.version,
+            file_path=account.file_path,
+            coin=coins,
+        )
+        return {
+            "account": updated_acc,
+            "user_code": account.user_code,
+            "user_id": uid,
+            "coins": coins,
+            "gp": gp,
+            "spins_done": spins_done,
+            "stop_reason": stop_reason,
+            "pulled_players": pulled_players,
+            "total_players": len(full_players),
+            "special_count": special_count,
+            "players": full_players,
         }

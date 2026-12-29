@@ -31,6 +31,8 @@ from .reroll_runner import (
     parse_proxy_lines,
     save_proxies_text,
 )
+from .team_checker import TeamCheckManager, TeamScanConfig, check_single_team
+from .gacha_runner import GachaManager, GachaRunConfig, fetch_live_agents_snapshot
 
 __all__ = [
     "DEFAULT_FAILED_DIR",
@@ -41,14 +43,20 @@ __all__ = [
     "DailyConfig",
     "DailyManager",
     "FolderImportManager",
+    "GachaManager",
+    "GachaRunConfig",
     "IdCreationResult",
     "PesIdCreator",
     "RerollConfig",
     "RerollManager",
+    "TeamCheckManager",
+    "TeamScanConfig",
     "build_vault_zip",
+    "check_single_team",
     "collect_valid_dat",
     "count_accounts_dat",
     "delete_vault_items",
+    "fetch_live_agents_snapshot",
     "get_cached_bucket_counts",
     "get_vault_stats",
     "import_dat_items",

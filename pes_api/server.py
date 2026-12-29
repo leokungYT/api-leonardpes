@@ -44,6 +44,22 @@ from .flows.reroll_runner import (
     save_proxies_text,
 )
 from .models.dat_account import PesDatAccount, list_dat_accounts
+from .flows.gacha_runner import GachaManager, GachaRunConfig, fetch_live_agents_snapshot
+from .flows.team_checker import (
+    TeamCheckManager,
+    TeamScanConfig,
+    check_single_team,
+    export_matched_zip,
+    list_accounts_with_teams,
+    list_player_catalog,
+    match_cached_teams,
+    sync_player_index_from_server,
+)
+from .flows.team_render import (
+    get_team_entry_for_render,
+    render_team_batch_images,
+    render_team_showcase_png,
+)
 
 WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 
@@ -57,6 +73,8 @@ creator = PesIdCreator()
 reroll_manager = RerollManager()
 daily_manager = DailyManager()
 folder_import_manager = FolderImportManager()
+team_manager = TeamCheckManager()
+gacha_manager = GachaManager()
 
 
 class CreateIdRequest(BaseModel):
@@ -590,3 +608,277 @@ def import_capture(req: ImportCaptureRequest):
         return import_capture_to_protocol(p)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+class TeamCheckOneRequest(BaseModel):
+    user_code: str = Field(..., min_length=1)
+    use_proxy: bool = Field(default=False)
+
+
+class TeamScanStartRequest(BaseModel):
+    query: str = Field(default="")
+    max_files: int = Field(default=0, ge=0, le=500000)
+    min_stars: int = Field(default=0, ge=0, le=5)
+    card_types: List[str] = Field(default_factory=list)
+    target_ids: List[int] = Field(default_factory=list)
+    match_mode: str = Field(default="any")
+    skip_empty: bool = Field(default=True)
+    workers: int = Field(default=16, ge=1, le=128)
+    use_proxy: bool = Field(default=True)
+    timeout_sec: int = Field(default=15, ge=5, le=60)
+
+
+class TeamMatchCachedRequest(BaseModel):
+    target_ids: List[int] = Field(default_factory=list)
+    query: str = Field(default="")
+    card_types: List[str] = Field(default_factory=list)
+    match_mode: str = Field(default="any")
+    min_stars: int = Field(default=0, ge=0, le=5)
+    min_coins: int = Field(default=0, ge=0)
+    skip_empty: bool = Field(default=True)
+
+
+class TeamExportZipRequest(BaseModel):
+    user_codes: List[str] = Field(default_factory=list)
+
+
+@app.get("/api/team/catalog")
+def team_catalog(card_types: str = "", search: str = "", include_standard: bool = False):
+    return list_player_catalog(card_types=card_types, search=search, include_standard=include_standard)
+
+
+@app.post("/api/team/sync-catalog")
+def team_sync_catalog():
+    try:
+        return sync_player_index_from_server()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/team/match-cached")
+def team_match_cached(req: TeamMatchCachedRequest):
+    return match_cached_teams(
+        target_ids=req.target_ids,
+        query=req.query,
+        card_types=req.card_types,
+        match_mode=req.match_mode,
+        min_stars=req.min_stars,
+        min_coins=req.min_coins,
+        skip_empty=req.skip_empty,
+    )
+
+
+@app.post("/api/team/export-hit-zip")
+def team_export_hit_zip(req: TeamExportZipRequest):
+    data = export_matched_zip(req.user_codes)
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="pes_matched_accounts.zip"'},
+    )
+
+
+class TeamCaptureBatchRequest(BaseModel):
+    user_codes: List[str] = Field(default_factory=list)
+    card_types: List[str] = Field(default_factory=list)
+    target_ids: List[int] = Field(default_factory=list)
+    max_cards: int = Field(default=8, ge=1, le=16)
+    cols: int = Field(default=4, ge=1, le=6)
+    mode: str = Field(default="zip")  # "zip" or "folder"
+
+
+@app.get("/api/team/capture-one/{user_code}")
+def team_capture_one(
+    user_code: str,
+    card_types: str = "",
+    target_ids: str = "",
+    max_cards: int = 8,
+    cols: int = 4,
+    download: bool = False,
+    use_proxy: bool = False,
+):
+    try:
+        entry = get_team_entry_for_render(user_code, use_proxy=use_proxy)
+        ct_list = [c.strip() for c in card_types.split(",") if c.strip()] if card_types else None
+        tid_list = [int(x) for x in target_ids.split(",") if x.strip().isdigit()] if target_ids else None
+        fname, png_bytes = render_team_showcase_png(
+            entry,
+            card_types=ct_list,
+            target_ids=tid_list,
+            max_cards=max_cards,
+            cols=cols,
+        )
+        disp = "attachment" if download else "inline"
+        return Response(
+            content=png_bytes,
+            media_type="image/png",
+            headers={"Content-Disposition": f'{disp}; filename="{fname}"'},
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/team/capture-batch")
+def team_capture_batch(req: TeamCaptureBatchRequest):
+    if not req.user_codes:
+        raise HTTPException(status_code=400, detail="No user_codes provided")
+    res = render_team_batch_images(
+        req.user_codes,
+        card_types=req.card_types or None,
+        target_ids=req.target_ids or None,
+        max_cards=req.max_cards,
+        cols=req.cols,
+        mode=req.mode,
+    )
+    if req.mode == "folder":
+        return res
+    return Response(
+        content=res["zip_bytes"],
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="pes_team_captures.zip"'},
+    )
+
+
+@app.get("/api/team/accounts")
+def team_accounts(search: str = "", page: int = 1, page_size: int = 50, card_types: str = "", skip_empty: bool = False):
+    return list_accounts_with_teams(
+        search=search,
+        page=page,
+        page_size=page_size,
+        card_types=card_types,
+        skip_empty=skip_empty,
+    )
+
+
+@app.post("/api/team/check-one")
+def team_check_one(req: TeamCheckOneRequest):
+    try:
+        return check_single_team(req.user_code, use_proxy=req.use_proxy)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/team/state")
+def team_state():
+    return team_manager.snapshot()
+
+
+@app.post("/api/team/start")
+def team_start(req: TeamScanStartRequest):
+    try:
+        cfg = TeamScanConfig(
+            query=req.query,
+            max_files=req.max_files,
+            min_stars=req.min_stars,
+            card_types=req.card_types,
+            target_ids=req.target_ids,
+            match_mode=req.match_mode,
+            skip_empty=req.skip_empty,
+            workers=req.workers,
+            use_proxy=req.use_proxy,
+            timeout_sec=req.timeout_sec,
+        )
+        team_manager.start(cfg)
+        return {"status": "started"}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/team/pause")
+def team_pause():
+    paused = team_manager.pause_toggle()
+    return {"paused": paused}
+
+
+@app.post("/api/team/stop")
+def team_stop():
+    team_manager.stop()
+    return {"status": "stopping"}
+
+
+class GachaUploadItem(BaseModel):
+    filename: str = Field(default="upload.dat")
+    content_b64: Optional[str] = Field(default=None)
+    text: Optional[str] = Field(default=None)
+
+
+class GachaStartRequest(BaseModel):
+    agent_id: int = Field(..., gt=0)
+    source: str = Field(default="accounts")  # accounts | inbox | uploaded
+    rounds: int = Field(default=1, ge=0, le=50)
+    count_per_round: int = Field(default=1, ge=1, le=10)
+    buy_type: str = Field(default="BUY_BY_COIN")
+    min_coins: int = Field(default=0, ge=0)
+    max_accounts: int = Field(default=0, ge=0, le=500000)
+    workers: int = Field(default=8, ge=1, le=32)
+    use_proxy: bool = Field(default=True)
+    stop_on_hit: bool = Field(default=True)
+    stop_card_types: List[str] = Field(default_factory=lambda: ["BIG_TIME", "EPIC", "SHOW_TIME"])
+    uploaded_items: List[GachaUploadItem] = Field(default_factory=list)
+
+
+@app.get("/api/gacha/agents")
+def gacha_agents(refresh: bool = False, use_proxy: bool = False, user_code: Optional[str] = None):
+    try:
+        return fetch_live_agents_snapshot(user_code=user_code, use_proxy=use_proxy, force=refresh)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/gacha/state")
+def gacha_state():
+    return gacha_manager.snapshot()
+
+
+@app.post("/api/gacha/start")
+def gacha_start(req: GachaStartRequest):
+    try:
+        cfg = GachaRunConfig(
+            agent_id=req.agent_id,
+            source=req.source,
+            rounds=req.rounds,
+            count_per_round=req.count_per_round,
+            buy_type=req.buy_type,
+            min_coins=req.min_coins,
+            max_accounts=req.max_accounts,
+            workers=req.workers,
+            use_proxy=req.use_proxy,
+            stop_on_hit=req.stop_on_hit,
+            stop_card_types=req.stop_card_types,
+            uploaded_items=[it.model_dump() for it in req.uploaded_items],
+        )
+        gacha_manager.start(cfg)
+        return {"status": "started"}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/gacha/pause")
+def gacha_pause():
+    return {"paused": gacha_manager.pause_toggle()}
+
+
+@app.post("/api/gacha/stop")
+def gacha_stop():
+    gacha_manager.stop()
+    return {"status": "stopping"}
+
+
+@app.get("/api/gacha/export-hit-zip")
+def gacha_export_hit_zip():
+    data = gacha_manager.export_hit_zip_bytes()
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="pes_gacha_hits.zip"'},
+    )

@@ -7,3 +7,4 @@ zstandard
 cryptography
 mitmproxy
 pydantic
+Pillow
