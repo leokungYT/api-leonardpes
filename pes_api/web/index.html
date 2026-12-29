@@ -821,7 +821,7 @@
   <div>
     <div class="nav-group-title">เครื่องมือ</div>
     <div class="nav-item" onclick="openProxyModal()"><span>จัดการ Proxy</span><span class="badge" id="nav-proxy-count">0</span></div>
-    <div class="nav-item" onclick="openSettingsModal()"><span>ตั้งค่า Protocol</span><span class="badge" id="nav-ver">6.2.0</span></div>
+    <div class="nav-item" onclick="openSettingsModal()"><span>ตั้งค่า Protocol</span><span class="badge" id="nav-ver">6.2.1</span></div>
   </div>
   <div class="sidebar-footer">
     <div style="font-size:11px;color:var(--muted)">ใช้งานได้ (accounts/):</div>
@@ -844,7 +844,7 @@
       <span id="topbar-title">จอติดตามสด · Reroll (Headless HTTP)</span>
     </div>
     <div class="topbar-right">
-      <span class="pill">Client: <strong id="top-ver">6.2.0</strong></span>
+      <span class="pill">Client: <strong id="top-ver">6.2.1</strong></span>
       <button class="btn" onclick="openProxyModal()">🌐 กรอก / จัดการ Proxy (<span id="top-proxy-count">0</span>)</button>
       <button class="btn" onclick="openSettingsModal()">⚙️ ตั้งค่า</button>
     </div>
@@ -1188,28 +1188,6 @@
       <div class="card-title">
         <span>👤 รายละเอียดนักเตะทั้งทีม (Single ID · user_code)</span>
         <span class="badge" id="team-one-status">พร้อมเช็ค</span>
-      </div>
-      <div class="target-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span style="font-size:12px;color:var(--muted)">🎯 การ์ดเป้าหมาย (คลิกที่ตัวที่เลือกเพื่อลบ)</span>
-            <button type="button" class="btn btn-sm btn-blue" onclick="openCardPicker()">🎯 เลือกการ์ดจากรูป</button>
-            <button type="button" class="btn btn-sm" onclick="clearTargetCards()">✕ ล้างเป้า</button>
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <select id="team-match-mode" class="vault-input" style="font-size:11.5px;padding:4px 8px">
-              <option value="any" selected>Match: พบตัวใดตัวหนึ่ง (ANY)</option>
-              <option value="all">Match: ต้องมีครบทุกตัวที่เลือก (ALL / หาคู่)</option>
-            </select>
-            <button type="button" class="btn btn-sm btn-amber" onclick="matchCachedTeams()">🔁 Match จากที่ดึงแล้ว</button>
-            <button type="button" class="btn btn-sm btn-green" id="btn-team-zip" onclick="downloadTeamHitZip()" disabled>📦 โหลด .dat ZIP (0)</button>
-            <button type="button" class="btn btn-sm btn-blue" id="btn-team-cap-zip" onclick="captureTeamBatch('zip')" disabled>📸 แคปรูป PNG ZIP</button>
-            <button type="button" class="btn btn-sm" id="btn-team-cap-dir" onclick="captureTeamBatch('folder')" disabled>🖼️ เซฟรูปเข้าโฟลเดอร์</button>
-          </div>
-        </div>
-        <div id="team-target-chips" class="target-chips">
-          <span style="font-size:11.5px;color:var(--muted)">ยังไม่ได้เลือกการ์ดเฉพาะเจาะจง — กด "🎯 เลือกการ์ดจากรูป" หรือใช้ Card Type ด้านบน</span>
-        </div>
       </div>
       <div class="vault-toolbar" style="margin-bottom:8px">
         <input type="text" class="vault-input" id="team-one-code" placeholder="กรอก user_code เช่น ASCV193695955" style="min-width:260px" />
@@ -1592,7 +1570,7 @@
     </div>
     <div class="modal-body">
       <div class="field">
-        <label>client_version (เช่น 6.2.0 หรือเวอร์ชันล่าสุด)</label>
+        <label>client_version (เช่น 6.2.1 หรือเวอร์ชันล่าสุด)</label>
         <input type="text" id="cfg-client-version" />
       </div>
       <div class="field">
@@ -2562,7 +2540,10 @@ async function stopTeamScan() {
   pollTeamState();
 }
 
+let isTeamPolling = false;
 async function pollTeamState() {
+  if (isTeamPolling) return;
+  isTeamPolling = true;
   try {
     const r = await fetch('/api/team/state');
     const d = await r.json();
@@ -2583,9 +2564,13 @@ async function pollTeamState() {
     const tot = d.total_files || 0;
     const rem = Math.max(0, tot - sc);
     const pct = tot > 0 ? ((sc * 100) / tot).toFixed(1) : '0.0';
-    $('team-scan-progress').textContent = `หาแล้ว ${sc.toLocaleString()} / ${tot.toLocaleString()} ไฟล์ (${pct}%)`;
+    $('team-scan-progress').textContent = d.scanning_files && tot === 0
+      ? 'กำลังนับไฟล์ .dat ใน accounts/...'
+      : `หาแล้ว ${sc.toLocaleString()} / ${tot.toLocaleString()} ไฟล์ (${pct}%)`;
     if (!showingCachedMatch || d.running) {
-      const stateLbl = d.running ? (d.paused ? '⏸ พักชั่วคราว' : '⚡ กำลังสแกน') : (tot > 0 ? '✅ สแกนเสร็จ' : 'พร้อมสแกน');
+      const stateLbl = d.running
+        ? (d.paused ? '⏸ พักชั่วคราว' : (d.scanning_files && tot === 0 ? '📂 กำลังนับไฟล์...' : '⚡ กำลังสแกน'))
+        : (tot > 0 ? '✅ สแกนเสร็จ' : 'พร้อมสแกน');
       $('team-scan-stats').textContent = `${stateLbl} · หาไปแล้ว ${sc.toLocaleString()} / ${tot.toLocaleString()} ไฟล์ (${pct}% · เหลือ ${rem.toLocaleString()}) · พบ ${(d.matched_count || 0).toLocaleString()} ไอดีตรงเงื่อนไข · พลาด ${(d.fail_count || 0).toLocaleString()} · เวลา ${fmtTime(d.elapsed_sec || 0)}`;
       renderScanMatchRows(d.results || []);
     }
@@ -2602,6 +2587,8 @@ async function pollTeamState() {
     }
   } catch (e) {
     // ignore transient poll error
+  } finally {
+    isTeamPolling = false;
   }
 }
 
@@ -3046,7 +3033,10 @@ async function stopGacha() {
   pollGachaState();
 }
 
+let isGachaPolling = false;
 async function pollGachaState() {
+  if (isGachaPolling) return;
+  isGachaPolling = true;
   try {
     const r = await fetch('/api/gacha/state');
     const d = await r.json();
@@ -3065,8 +3055,10 @@ async function pollGachaState() {
 
     const proc = d.processed_count || 0;
     const tot = d.total_accounts || 0;
-    $('gacha-progress-badge').textContent = `${proc.toLocaleString()} / ${tot.toLocaleString()} ไอดี`;
-    $('gacha-stats').textContent = `${d.running ? (d.paused ? '⏸ พักชั่วคราว' : '🎰 กำลังสุ่มกาชา') : 'พร้อมสุ่ม'} · สุ่มแล้ว ${proc.toLocaleString()}/${tot.toLocaleString()} ไอดี · ยิงไป ${(d.spins_total || 0).toLocaleString()} รอบ · ได้ตัวแรร์ ${(d.hit_count || 0).toLocaleString()} ไอดี · พลาด ${(d.fail_count || 0).toLocaleString()} · เวลา ${fmtTime(d.elapsed_sec || 0)}`;
+    $('gacha-progress-badge').textContent = d.scanning_files && tot === 0
+      ? 'กำลังนับไฟล์...'
+      : `${proc.toLocaleString()} / ${tot.toLocaleString()} ไอดี`;
+    $('gacha-stats').textContent = `${d.running ? (d.paused ? '⏸ พักชั่วคราว' : (d.scanning_files && tot === 0 ? '📂 กำลังนับไฟล์...' : '🎰 กำลังสุ่มกาชา')) : 'พร้อมสุ่ม'} · สุ่มแล้ว ${proc.toLocaleString()}/${tot.toLocaleString()} ไอดี · ยิงไป ${(d.spins_total || 0).toLocaleString()} รอบ · ได้ตัวแรร์ ${(d.hit_count || 0).toLocaleString()} ไอดี · พลาด ${(d.fail_count || 0).toLocaleString()} · เวลา ${fmtTime(d.elapsed_sec || 0)}`;
 
     gachaHitCodes = d.hit_codes || [];
     $('btn-gacha-hit-zip').disabled = !gachaHitCodes.length;
@@ -3089,6 +3081,8 @@ async function pollGachaState() {
     $('gacha-logs').innerHTML = (d.logs || []).map(l => `<div class="log-line">${esc(l)}</div>`).join('');
   } catch (e) {
     // ignore transient poll error
+  } finally {
+    isGachaPolling = false;
   }
 }
 
@@ -3266,223 +3260,6 @@ async function downloadCaptureDatZip() {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
-}
-
-// === Live Gacha Box Spinner Logic ===
-let gachaAgents = [];
-let selectedAgentId = 0;
-let gachaUploadedItems = [];
-let gachaHitCodes = [];
-
-async function loadGachaAgents(force = false) {
-  const btn = $('btn-gacha-refresh');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังดึงตู้...'; }
-  try {
-    const usePx = $('gacha-proxy')?.checked ? 'true' : 'false';
-    const r = await fetch(`/api/gacha/agents?refresh=${force ? 'true' : 'false'}&use_proxy=${usePx}`);
-    const d = await r.json();
-    if (!r.ok) {
-      $('gacha-agent-grid').innerHTML = `<div style="color:var(--red);padding:14px">❌ ${esc(d.detail || 'ดึงข้อมูลตู้ไม่สำเร็จ')}</div>`;
-      return;
-    }
-    gachaAgents = d.agents || [];
-    if (!selectedAgentId && gachaAgents.length) {
-      const def = gachaAgents.find(a => (a.subcategory || '').toLowerCase().includes('epic')) || gachaAgents[0];
-      selectedAgentId = def.agent_id;
-      applySelectedAgentDefaults(def);
-    }
-    renderGachaAgents();
-  } catch (e) {
-    $('gacha-agent-grid').innerHTML = `<div style="color:var(--red);padding:14px">❌ ${esc(e.message || e)}</div>`;
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '🔄 ดึงข้อมูลตู้ล่าสุด'; }
-  }
-}
-
-function applySelectedAgentDefaults(ag) {
-  if (!ag) return;
-  $('gacha-selected-badge').textContent = `เลือกตู้ #${ag.agent_id}: ${ag.title}`;
-  const prices = ag.prices || [];
-  if (prices.length) {
-    const p1 = prices.find(p => p.multiple_count === 1) || prices[0];
-    $('gacha-per-round').value = String(p1.multiple_count || 1);
-    if (p1.can_use_coin) {
-      $('gacha-buy-type').value = 'BUY_BY_COIN';
-      $('gacha-min-coins').value = String(p1.coin_price || 0);
-    } else if (p1.can_use_gp) {
-      $('gacha-buy-type').value = 'BUY_BY_GP';
-      $('gacha-min-coins').value = '0';
-    } else {
-      $('gacha-buy-type').value = 'BUY_BY_TICKET';
-      $('gacha-min-coins').value = '0';
-    }
-  }
-}
-
-function selectGachaAgent(aid) {
-  selectedAgentId = aid;
-  const ag = gachaAgents.find(x => x.agent_id === aid);
-  applySelectedAgentDefaults(ag);
-  renderGachaAgents();
-}
-
-function renderGachaAgents() {
-  if (!gachaAgents.length) {
-    $('gacha-agent-grid').innerHTML = '<div style="color:var(--muted);padding:14px">ไม่พบตู้กาชา</div>';
-    return;
-  }
-  $('gacha-agent-grid').innerHTML = gachaAgents.map(ag => {
-    const sel = ag.agent_id === selectedAgentId;
-    const priceParts = (ag.prices || []).map(p => {
-      if (p.coin_price === 0 && p.gp_price === 0) return `x${p.multiple_count} ฟรี`;
-      if (p.can_use_coin) return `x${p.multiple_count}=${p.coin_price}C`;
-      if (p.can_use_gp) return `x${p.multiple_count}=${p.gp_price}GP`;
-      return `x${p.multiple_count}`;
-    }).join(' · ') || 'ตั๋ว/สิทธิ์';
-    const remTxt = ag.remaining_total != null ? `เหลือ ${ag.remaining_total}/${ag.base_total}` : `จำกัด ${ag.limit_count || '∞'}`;
-    const imgs = (ag.pickups || []).slice(0, 5).map(p => `<img src="${playerCardUrl(p.id)}" title="${esc(p.name)} (${p.ovr})" onerror="this.style.display='none'" />`).join('');
-    return `
-      <div class="agent-card ${sel ? 'sel' : ''}" onclick="selectGachaAgent(${ag.agent_id})">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-          <strong style="font-size:12.5px;color:${sel ? '#fbbf24' : '#f3f4f6'}">${esc(ag.title)}</strong>
-          <span class="badge">#${ag.agent_id}</span>
-        </div>
-        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted)">
-          <span>${esc(ag.subcategory || ag.agent_type)}</span>
-          <span>${esc(remTxt)}</span>
-        </div>
-        <div class="agent-pickups">${imgs || '<span style="font-size:11px;color:var(--muted)">ไม่มีภาพหัวตู้</span>'}</div>
-        <div style="font-size:11px;color:var(--blue);font-weight:600">${esc(priceParts)}</div>
-      </div>
-    `;
-  }).join('');
-}
-
-function toggleGachaSource() {
-  // Handled cleanly in startGacha()
-}
-
-function handleGachaDrop(ev) {
-  ev.preventDefault();
-  $('gacha-dropzone').classList.remove('drag');
-  if (ev.dataTransfer && ev.dataTransfer.files) {
-    handleGachaFiles(ev.dataTransfer.files);
-  }
-}
-
-async function handleGachaFiles(fileList) {
-  const arr = Array.from(fileList || []);
-  if (!arr.length) return;
-  const loaded = [];
-  for (const f of arr) {
-    const b64 = await new Promise((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = () => {
-        const s = String(fr.result || '');
-        resolve(s.includes(',') ? s.split(',')[1] : s);
-      };
-      fr.onerror = reject;
-      fr.readAsDataURL(f);
-    });
-    loaded.push({ filename: f.name, content_b64: b64 });
-  }
-  gachaUploadedItems = loaded;
-  $('gacha-source').value = 'uploaded';
-  $('gacha-drop-label').innerHTML = `✅ โหลดไฟล์สำหรับสุ่มแล้ว <strong style="color:var(--green)">${loaded.length} ไฟล์</strong> (พร้อมกดเริ่มสุ่ม)`;
-}
-
-async function startGacha() {
-  if (!selectedAgentId) { alert('กรุณาเลือกตู้กาชาด้านบนก่อน'); return; }
-  const src = $('gacha-source').value;
-  if (src === 'uploaded' && !gachaUploadedItems.length) {
-    alert('กรุณาลากวางไฟล์ .dat ลงช่องด้านซ้ายก่อน');
-    return;
-  }
-  const r = await fetch('/api/gacha/start', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      agent_id: selectedAgentId,
-      source: src,
-      rounds: parseInt($('gacha-rounds').value || '1', 10),
-      count_per_round: parseInt($('gacha-per-round').value || '1', 10),
-      buy_type: $('gacha-buy-type').value,
-      min_coins: parseInt($('gacha-min-coins').value || '0', 10),
-      max_accounts: parseInt($('gacha-max-acc').value || '0', 10),
-      workers: parseInt($('gacha-workers').value || '8', 10),
-      use_proxy: $('gacha-proxy').checked,
-      stop_on_hit: $('gacha-stop-hit').checked,
-      stop_card_types: ['BIG_TIME', 'EPIC', 'SHOW_TIME'],
-      uploaded_items: src === 'uploaded' ? gachaUploadedItems : [],
-    }),
-  });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    alert(d.detail || 'เริ่มสุ่มไม่สำเร็จ');
-    return;
-  }
-  pollGachaState();
-}
-
-async function pauseGacha() {
-  await fetch('/api/gacha/pause', { method: 'POST' });
-  pollGachaState();
-}
-
-async function stopGacha() {
-  await fetch('/api/gacha/stop', { method: 'POST' });
-  pollGachaState();
-}
-
-async function pollGachaState() {
-  try {
-    const r = await fetch('/api/gacha/state');
-    const d = await r.json();
-    const badge = $('nav-gacha-badge');
-    if (d.running) {
-      badge.textContent = d.paused ? 'PAUSED' : 'RUN';
-      badge.className = 'badge live';
-    } else {
-      badge.textContent = 'READY';
-      badge.className = 'badge';
-    }
-    $('btn-gacha-start').disabled = !!d.running;
-    $('btn-gacha-pause').disabled = !d.running;
-    $('btn-gacha-stop').disabled = !d.running;
-    $('btn-gacha-pause').textContent = d.paused ? '▶ ทำต่อ' : '⏸ พัก';
-
-    const proc = d.processed_count || 0;
-    const tot = d.total_accounts || 0;
-    $('gacha-progress-badge').textContent = `${proc.toLocaleString()} / ${tot.toLocaleString()} ไอดี`;
-    $('gacha-stats').textContent = `${d.running ? (d.paused ? '⏸ พักชั่วคราว' : '🎰 กำลังสุ่มกาชา') : 'พร้อมสุ่ม'} · สุ่มแล้ว ${proc.toLocaleString()}/${tot.toLocaleString()} ไอดี · ยิงไป ${(d.spins_total || 0).toLocaleString()} รอบ · ได้ตัวแรร์ ${(d.hit_count || 0).toLocaleString()} ไอดี · พลาด ${(d.fail_count || 0).toLocaleString()} · เวลา ${fmtTime(d.elapsed_sec || 0)}`;
-
-    gachaHitCodes = d.hit_codes || [];
-    $('btn-gacha-hit-zip').disabled = !gachaHitCodes.length;
-    $('btn-gacha-hit-zip').textContent = `📦 โหลด .dat ที่ได้แรร์ (${gachaHitCodes.length})`;
-
-    const rows = d.results || [];
-    if (!rows.length) {
-      $('gacha-tbody').innerHTML = '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:14px">ยังไม่มีผลการสุ่ม</td></tr>';
-    } else {
-      $('gacha-tbody').innerHTML = rows.map(row => `
-        <tr>
-          <td><strong style="color:${row.is_hit ? '#fbbf24' : 'var(--blue)'}">${esc(row.user_code)}</strong> ${row.is_hit ? '<span class="badge live">HIT</span>' : ''}</td>
-          <td>x${row.spins_done}</td>
-          <td>${(row.coins ?? 0).toLocaleString()}</td>
-          <td>${(row.gp ?? 0).toLocaleString()}</td>
-          <td style="white-space:normal;min-width:340px">${renderMiniPlayerStrip(row.pulled_players || [], 8)}</td>
-        </tr>
-      `).join('');
-    }
-    $('gacha-logs').innerHTML = (d.logs || []).map(l => `<div class="log-line">${esc(l)}</div>`).join('');
-  } catch (e) {
-    // ignore transient poll error
-  }
-}
-
-async function downloadGachaHitZip() {
-  if (!gachaHitCodes.length) { alert('ยังไม่มีไอดีที่ได้ตัวแรร์'); return; }
-  window.location.href = '/api/gacha/export-hit-zip';
 }
 
 pollState();

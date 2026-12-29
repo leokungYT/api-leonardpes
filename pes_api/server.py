@@ -126,7 +126,10 @@ class ProtocolUpdateRequest(BaseModel):
 def dashboard():
     if not WEB_INDEX.is_file():
         return HTMLResponse("<h1>Dashboard not found</h1>", status_code=404)
-    return HTMLResponse(WEB_INDEX.read_text(encoding="utf-8"))
+    return HTMLResponse(
+        WEB_INDEX.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 @app.get("/api/reroll/state")

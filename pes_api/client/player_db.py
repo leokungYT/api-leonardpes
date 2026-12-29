@@ -5,16 +5,19 @@ from __future__ import annotations
 import json
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 
 import requests
 
 DEFAULT_PLAYER_CACHE = Path(__file__).resolve().parents[1] / "player_cache.json"
 DEFAULT_PLAYER_INDEX = Path(__file__).resolve().parents[1] / "player_index.json"
 EFHUB_PLAYER_INDEX_URL = "https://efhub.com/search/player-index.json"
-_TITLE_RE = re.compile(r"<title>(.*?)\s*[—–-]\s*(\d+)\s*OVR\s*\|", re.I | re.S)
+# Bounded single-line <title> match first to avoid O(N^2) DOTALL backtracking on large non-player HTML pages.
+_TITLE_TAG_RE = re.compile(r"<title[^>]*>([^<]{1,256})</title>", re.I)
+_TITLE_OVR_RE = re.compile(r"^\s*([^—–|\r\n]{1,120}?)\s*[—–-]\s*(\d{1,3})\s*OVR\b", re.I)
 _PLAYER_TYPE_RE = re.compile(r'\\?"playerType\\?"\s*:\s*(\d+)')
 _PLAYER_TYPE_MAP = {
     1: "STANDARD",
@@ -27,8 +30,20 @@ _PLAYER_TYPE_MAP = {
     8: "SHOW_TIME",
 }
 _LOCK = threading.Lock()
+_SAVE_LOCK = threading.Lock()
+_INDEX_SYNC_LOCK = threading.Lock()
 _MEM_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
 _INDEX_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+
+# Shared bounded executor + single-flight dedup + circuit breaker to prevent 16x8=128 thread storms.
+_EFHUB_EXECUTOR_LOCK = threading.Lock()
+_EFHUB_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT: Dict[int, Future] = {}
+_NEG_CACHE: Dict[int, float] = {}
+_EFHUB_COOLDOWN_UNTIL: float = 0.0
+_EFHUB_FAIL_STREAK: int = 0
+_INDEX_SYNC_COOLDOWN_UNTIL: float = 0.0
 
 
 def infer_card_type_from_id(pid: int) -> str:
@@ -54,30 +69,32 @@ def infer_card_type_from_id(pid: int) -> str:
     return "FEATURED"
 
 
-def _get_index_cache(path: Path = DEFAULT_PLAYER_INDEX) -> Dict[str, Dict[str, Any]]:
+def _get_index_cache(path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
     global _INDEX_CACHE
-    if path == DEFAULT_PLAYER_INDEX and _INDEX_CACHE is not None:
+    target = path if path is not None else DEFAULT_PLAYER_INDEX
+    if target == DEFAULT_PLAYER_INDEX and _INDEX_CACHE is not None:
         return _INDEX_CACHE
     data: Dict[str, Dict[str, Any]] = {}
-    if path.is_file():
+    if target.is_file():
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(target.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 data = raw
         except Exception:
             data = {}
-    if path == DEFAULT_PLAYER_INDEX:
+    if target == DEFAULT_PLAYER_INDEX:
         _INDEX_CACHE = data
     return data
 
 
 def sync_player_index_from_server(
     url: str = EFHUB_PLAYER_INDEX_URL,
-    path: Path = DEFAULT_PLAYER_INDEX,
+    path: Optional[Path] = None,
     timeout: int = 20,
 ) -> Dict[str, Any]:
     """Download the full eFootball player catalog directly from the server into ``player_index.json``."""
     global _INDEX_CACHE
+    target = path if path is not None else DEFAULT_PLAYER_INDEX
     r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
     r.raise_for_status()
     arr = r.json()
@@ -99,64 +116,136 @@ def sync_player_index_from_server(
         }
 
     with _LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
-        if path == DEFAULT_PLAYER_INDEX:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(target)
+        if target == DEFAULT_PLAYER_INDEX:
             _INDEX_CACHE = out
 
     return {"total": len(out), "counts": counts}
 
 
-def _get_mem_cache(path: Path = DEFAULT_PLAYER_CACHE) -> Dict[str, Dict[str, Any]]:
+def _get_mem_cache(path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
     global _MEM_CACHE
-    if path != DEFAULT_PLAYER_CACHE:
-        return _load_cache(path)
+    target = path if path is not None else DEFAULT_PLAYER_CACHE
+    if target != DEFAULT_PLAYER_CACHE:
+        return _load_cache(target)
     if _MEM_CACHE is None:
-        _MEM_CACHE = _load_cache(path)
+        _MEM_CACHE = _load_cache(target)
     return _MEM_CACHE
 
 
-def _load_cache(path: Path = DEFAULT_PLAYER_CACHE) -> Dict[str, Dict[str, Any]]:
-    if not path.is_file():
+def _load_cache(path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
+    target = path if path is not None else DEFAULT_PLAYER_CACHE
+    if not target.is_file():
         return {}
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(target.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
 
-def _save_cache(cache: Dict[str, Dict[str, Any]], path: Path = DEFAULT_PLAYER_CACHE) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+def _save_cache(cache: Dict[str, Dict[str, Any]], path: Optional[Path] = None) -> None:
+    target = path if path is not None else DEFAULT_PLAYER_CACHE
+    snapshot = dict(cache)
+    with _SAVE_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(target)
 
 
-def _fetch_efhub_player(pid: int, timeout: int = 6) -> Dict[str, Any]:
+def _get_efhub_executor() -> ThreadPoolExecutor:
+    global _EFHUB_EXECUTOR
+    with _EFHUB_EXECUTOR_LOCK:
+        if _EFHUB_EXECUTOR is None:
+            _EFHUB_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="efhub")
+        return _EFHUB_EXECUTOR
+
+
+def ensure_player_index_best_effort(timeout: int = 5) -> bool:
+    """Populate ``player_index.json`` once on demand so live scans resolve locally instead of scraping."""
+    global _INDEX_SYNC_COOLDOWN_UNTIL
+    if _INDEX_CACHE:
+        return True
+    with _INDEX_SYNC_LOCK:
+        if _get_index_cache():
+            return True
+        now = time.time()
+        if now < _INDEX_SYNC_COOLDOWN_UNTIL:
+            return False
+        try:
+            sync_player_index_from_server(timeout=timeout)
+            return bool(_INDEX_CACHE)
+        except Exception:
+            _INDEX_SYNC_COOLDOWN_UNTIL = now + 300.0
+            return False
+
+
+def _fallback_player(pid: int) -> Dict[str, Any]:
+    return {"name": f"Player #{pid}", "ovr": 0, "card_type": infer_card_type_from_id(pid)}
+
+
+def _record_efhub_failure(severe: bool = False) -> None:
+    global _EFHUB_FAIL_STREAK, _EFHUB_COOLDOWN_UNTIL
+    _EFHUB_FAIL_STREAK += 2 if severe else 1
+    if _EFHUB_FAIL_STREAK >= 4:
+        _EFHUB_COOLDOWN_UNTIL = time.time() + 60.0
+
+
+def _fetch_efhub_player(pid: int, timeout: int = 5) -> Dict[str, Any]:
+    global _EFHUB_FAIL_STREAK
+    now = time.time()
+    if now < _EFHUB_COOLDOWN_UNTIL:
+        return _fallback_player(pid)
+
     url = f"https://efootballhub.net/efootball23/player/{int(pid)}"
-    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
+    try:
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
+    except Exception:
+        _record_efhub_failure(severe=False)
+        return _fallback_player(pid)
+
     if r.status_code != 200:
-        return {"name": f"Player #{pid}", "ovr": 0, "card_type": "STANDARD"}
-    m = _TITLE_RE.search(r.text)
-    pt_m = _PLAYER_TYPE_RE.search(r.text)
+        _record_efhub_failure(severe=r.status_code in (403, 429, 503))
+        return _fallback_player(pid)
+
+    text = r.text or ""
+    head = text[:16384]
+    if "Just a moment" in head or "cf-browser-verification" in head:
+        _record_efhub_failure(severe=True)
+        return _fallback_player(pid)
+
+    tag_m = _TITLE_TAG_RE.search(head)
+    title_str = tag_m.group(1) if tag_m else ""
+    ovr_m = _TITLE_OVR_RE.search(title_str) if title_str else None
+    if not ovr_m:
+        _record_efhub_failure(severe=False)
+        return _fallback_player(pid)
+
+    _EFHUB_FAIL_STREAK = 0
+    name = re.sub(r"\s+", " ", ovr_m.group(1)).strip()
+    ovr = int(ovr_m.group(2))
+    pt_m = _PLAYER_TYPE_RE.search(text[:250000])
     pt_num = int(pt_m.group(1)) if pt_m else (1 if int(pid) < 10_000_000 else 6)
-    card_type = _PLAYER_TYPE_MAP.get(pt_num, "STANDARD" if int(pid) < 10_000_000 else "HIGHLIGHT")
-    if m:
-        name = re.sub(r"\s+", " ", m.group(1)).strip()
-        ovr = int(m.group(2))
-        return {"name": name, "ovr": ovr, "card_type": card_type}
-    return {"name": f"Player #{pid}", "ovr": 0, "card_type": card_type}
+    card_type = _PLAYER_TYPE_MAP.get(pt_num, infer_card_type_from_id(pid))
+    return {"name": name, "ovr": ovr, "card_type": card_type}
 
 
-def resolve_players(player_ids: Iterable[int], cache_path: Path = DEFAULT_PLAYER_CACHE) -> Dict[int, Dict[str, Any]]:
+def resolve_players(player_ids: Iterable[int], cache_path: Optional[Path] = None) -> Dict[int, Dict[str, Any]]:
     """Resolve eFootball ``gameplayer_id.id`` values to ``{name, ovr, card_type}`` using cache + server index + eFHUB."""
+    target_cache = cache_path if cache_path is not None else DEFAULT_PLAYER_CACHE
     unique_ids: List[int] = sorted({int(pid) for pid in player_ids if int(pid) > 0})
+    if not unique_ids:
+        return {}
+
+    now = time.time()
+    snapshot_to_save: Optional[Dict[str, Dict[str, Any]]] = None
     with _LOCK:
-        cache = _get_mem_cache(cache_path)
+        cache = _get_mem_cache(target_cache)
         idx_cache = _get_index_cache()
-        missing = []
+        missing: List[int] = []
         updated_std = False
         for pid in unique_ids:
             key = str(pid)
@@ -165,37 +254,70 @@ def resolve_players(player_ids: Iterable[int], cache_path: Path = DEFAULT_PLAYER
                 if key in idx_cache:
                     cache[key] = dict(idx_cache[key])
                     updated_std = True
-                else:
+                elif now >= _NEG_CACHE.get(pid, 0.0):
                     missing.append(pid)
             elif not entry.get("card_type"):
                 entry["card_type"] = infer_card_type_from_id(pid)
                 updated_std = True
         if updated_std:
-            _save_cache(cache, cache_path)
+            snapshot_to_save = dict(cache)
 
-    if missing:
-        fetched: Dict[str, Dict[str, Any]] = {}
+    if snapshot_to_save is not None:
+        _save_cache(snapshot_to_save, target_cache)
 
-        def _one(pid: int):
+    if missing and time.time() >= _EFHUB_COOLDOWN_UNTIL:
+        ex = _get_efhub_executor()
+        futs: Dict[int, Future] = {}
+
+        def _fetch_one(pid: int) -> Dict[str, Any]:
             try:
-                return str(pid), _fetch_efhub_player(pid)
+                return _fetch_efhub_player(pid)
             except Exception:
-                return str(pid), {"name": f"Player #{pid}", "ovr": 0, "card_type": infer_card_type_from_id(pid)}
+                return _fallback_player(pid)
+            finally:
+                with _INFLIGHT_LOCK:
+                    _INFLIGHT.pop(pid, None)
 
-        with ThreadPoolExecutor(max_workers=min(8, len(missing))) as ex:
-            for k, v in ex.map(_one, missing):
-                if v.get("ovr", 0) > 0 or not v["name"].startswith("Player #"):
-                    fetched[k] = v
+        with _INFLIGHT_LOCK:
+            for pid in missing:
+                fut = _INFLIGHT.get(pid)
+                if fut is None:
+                    fut = ex.submit(_fetch_one, pid)
+                    _INFLIGHT[pid] = fut
+                futs[pid] = fut
 
-        if fetched:
-            with _LOCK:
-                cache = _get_mem_cache(cache_path)
+        fetched: Dict[str, Dict[str, Any]] = {}
+        neg_now = time.time()
+        neg_updates: List[int] = []
+        for pid, fut in futs.items():
+            try:
+                v = fut.result(timeout=12)
+            except Exception:
+                v = _fallback_player(pid)
+            if v.get("ovr", 0) > 0 or not str(v.get("name", "")).startswith("Player #"):
+                fetched[str(pid)] = v
+            else:
+                neg_updates.append(pid)
+
+        save_after: Optional[Dict[str, Dict[str, Any]]] = None
+        with _LOCK:
+            if neg_updates:
+                exp = neg_now + 180.0
+                for pid in neg_updates:
+                    _NEG_CACHE[pid] = exp
+                if len(_NEG_CACHE) > 20000:
+                    _NEG_CACHE.clear()
+            if fetched:
+                cache = _get_mem_cache(target_cache)
                 cache.update(fetched)
-                _save_cache(cache, cache_path)
+                save_after = dict(cache)
+
+        if save_after is not None:
+            _save_cache(save_after, target_cache)
 
     with _LOCK:
-        cache = _get_mem_cache(cache_path)
+        cache = _get_mem_cache(target_cache)
         return {
-            pid: cache.get(str(pid), {"name": f"Player #{pid}", "ovr": 0, "card_type": infer_card_type_from_id(pid)})
+            pid: dict(cache[str(pid)]) if str(pid) in cache else _fallback_player(pid)
             for pid in unique_ids
         }

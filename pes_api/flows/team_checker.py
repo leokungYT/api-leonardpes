@@ -22,20 +22,21 @@ from ..client.player_db import (
     infer_card_type_from_id,
     sync_player_index_from_server,
 )
-from ..models.dat_account import PesDatAccount
+from ..models.dat_account import PesDatAccount, has_any_dat_file, iter_dat_files
 from .dat_vault import list_vault_items
 from .id_creator import DEFAULT_OUTPUT_DIR
 from .reroll_runner import load_proxies_text, parse_proxy_lines
 
 DEFAULT_TEAM_CACHE = Path(__file__).resolve().parents[1] / "team_cache.json"
 _TEAM_CACHE_LOCK = threading.Lock()
+_TEAM_FLUSH_LOCK = threading.Lock()
 _TEAM_MEM_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
 _TEAM_LAST_FLUSH: float = 0.0
 _TEAM_DIRTY: bool = False
 
 
 def _overlay_card_types(data: Dict[str, Dict[str, Any]]) -> None:
-    pc = _get_mem_cache(DEFAULT_PLAYER_CACHE)
+    pc = _get_mem_cache()
     if not pc:
         return
     for entry in data.values():
@@ -47,44 +48,53 @@ def _overlay_card_types(data: Dict[str, Dict[str, Any]]) -> None:
                 pl["type"] = info["card_type"]
 
 
-def _load_team_cache(cache_path: Path = DEFAULT_TEAM_CACHE) -> Dict[str, Dict[str, Any]]:
+def _load_team_cache(cache_path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
     global _TEAM_MEM_CACHE
-    if cache_path == DEFAULT_TEAM_CACHE and _TEAM_MEM_CACHE is not None:
+    target = cache_path if cache_path is not None else DEFAULT_TEAM_CACHE
+    if target == DEFAULT_TEAM_CACHE and _TEAM_MEM_CACHE is not None:
         return _TEAM_MEM_CACHE
     data: Dict[str, Dict[str, Any]] = {}
-    if cache_path.is_file():
+    if target.is_file():
         try:
-            raw = json.loads(cache_path.read_text(encoding="utf-8"))
+            raw = json.loads(target.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 data = raw
         except Exception:
             data = {}
     _overlay_card_types(data)
-    if cache_path == DEFAULT_TEAM_CACHE:
+    if target == DEFAULT_TEAM_CACHE:
         _TEAM_MEM_CACHE = data
     return data
 
 
-def _flush_team_cache(force: bool = False, cache_path: Path = DEFAULT_TEAM_CACHE) -> None:
+def _flush_team_cache(force: bool = False, cache_path: Optional[Path] = None) -> None:
     global _TEAM_LAST_FLUSH, _TEAM_DIRTY
+    target = cache_path if cache_path is not None else DEFAULT_TEAM_CACHE
+    snapshot: Optional[Dict[str, Dict[str, Any]]] = None
     with _TEAM_CACHE_LOCK:
         if not _TEAM_DIRTY or _TEAM_MEM_CACHE is None:
             return
         now = time.time()
-        if not force and (now - _TEAM_LAST_FLUSH) < 3.0:
+        if not force and (now - _TEAM_LAST_FLUSH) < 10.0:
             return
+        snapshot = dict(_TEAM_MEM_CACHE)
+        _TEAM_LAST_FLUSH = now
+        _TEAM_DIRTY = False
+
+    with _TEAM_FLUSH_LOCK:
         try:
-            tmp = cache_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(_TEAM_MEM_CACHE, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(cache_path)
-            _TEAM_LAST_FLUSH = now
-            _TEAM_DIRTY = False
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            tmp.replace(target)
         except Exception:
-            pass
+            with _TEAM_CACHE_LOCK:
+                _TEAM_DIRTY = True
 
 
-def _save_team_entry(info: Dict[str, Any], cache_path: Path = DEFAULT_TEAM_CACHE, flush_now: bool = False) -> None:
+def _save_team_entry(info: Dict[str, Any], cache_path: Optional[Path] = None, flush_now: bool = False) -> None:
     global _TEAM_DIRTY
+    target = cache_path if cache_path is not None else DEFAULT_TEAM_CACHE
     code = str(info.get("user_code") or "").strip().upper()
     if not code:
         return
@@ -97,11 +107,25 @@ def _save_team_entry(info: Dict[str, Any], cache_path: Path = DEFAULT_TEAM_CACHE
         "players": info.get("players") or [],
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+    custom_snapshot: Optional[Dict[str, Dict[str, Any]]] = None
     with _TEAM_CACHE_LOCK:
-        cache = _load_team_cache(cache_path)
+        cache = _load_team_cache(target)
         cache[code] = entry
-        _TEAM_DIRTY = True
-    _flush_team_cache(force=flush_now, cache_path=cache_path)
+        if target == DEFAULT_TEAM_CACHE:
+            _TEAM_DIRTY = True
+        else:
+            custom_snapshot = dict(cache)
+    if custom_snapshot is not None:
+        with _TEAM_FLUSH_LOCK:
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_suffix(".tmp")
+                tmp.write_text(json.dumps(custom_snapshot, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                tmp.replace(target)
+            except Exception:
+                pass
+    else:
+        _flush_team_cache(force=flush_now, cache_path=target)
 
 
 def normalize_card_type(raw_type: Any) -> str:
@@ -210,7 +234,7 @@ def list_player_catalog(
     include_standard: bool = False,
 ) -> Dict[str, Any]:
     """List known players from ``player_index.json`` + ``player_cache.json`` + ownership counts from ``team_cache.json``."""
-    pc = _get_mem_cache(DEFAULT_PLAYER_CACHE)
+    pc = _get_mem_cache()
     idx_cache = _get_index_cache()
     with _TEAM_CACHE_LOCK:
         tc = _load_team_cache()
@@ -324,8 +348,9 @@ def match_cached_teams(
     }
 
 
-def export_matched_zip(user_codes: List[str], root: Path = DEFAULT_OUTPUT_DIR) -> bytes:
+def export_matched_zip(user_codes: List[str], root: Optional[Path] = None) -> bytes:
     """Create a ZIP archive in memory containing ``.dat`` files for the given ``user_codes``."""
+    target_root = root if root is not None else DEFAULT_OUTPUT_DIR
     buf = io.BytesIO()
     seen = set()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -334,7 +359,7 @@ def export_matched_zip(user_codes: List[str], root: Path = DEFAULT_OUTPUT_DIR) -
             if not code or code in seen:
                 continue
             seen.add(code)
-            fp = find_dat_by_user_code(code, root=root)
+            fp = find_dat_by_user_code(code, root=target_root)
             if fp is not None and fp.is_file():
                 zf.write(fp, arcname=fp.name)
     return buf.getvalue()
@@ -439,15 +464,16 @@ def list_accounts_with_teams(
     }
 
 
-def find_dat_by_user_code(user_code: str, root: Path = DEFAULT_OUTPUT_DIR) -> Optional[Path]:
+def find_dat_by_user_code(user_code: str, root: Optional[Path] = None) -> Optional[Path]:
     """Find a ``.dat`` file matching ``user_code`` inside ``root`` (recursive)."""
+    target_root = root if root is not None else DEFAULT_OUTPUT_DIR
     code = (user_code or "").strip().upper()
-    if not code or not root.is_dir():
+    if not code or not target_root.is_dir():
         return None
-    exact = root / f"{code}.dat"
+    exact = target_root / f"{code}.dat"
     if exact.is_file():
         return exact
-    for p in root.rglob("*.dat"):
+    for p in iter_dat_files(target_root, recursive=True, sort=False):
         if code in p.stem.upper():
             return p
     return None
@@ -457,12 +483,13 @@ def check_single_team(
     user_code: str,
     use_proxy: bool = False,
     timeout_sec: int = 15,
-    root: Path = DEFAULT_OUTPUT_DIR,
+    root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Check team players for one ``user_code`` in ``accounts/``."""
-    fp = find_dat_by_user_code(user_code, root=root)
+    target_root = root if root is not None else DEFAULT_OUTPUT_DIR
+    fp = find_dat_by_user_code(user_code, root=target_root)
     if fp is None:
-        raise FileNotFoundError(f"ไม่พบไฟล์ .dat ของ {user_code} ใน {root}")
+        raise FileNotFoundError(f"ไม่พบไฟล์ .dat ของ {user_code} ใน {target_root}")
     acc = PesDatAccount.from_file(fp)
     proxy: Optional[str] = None
     if use_proxy:
@@ -474,6 +501,50 @@ def check_single_team(
     res["file_path"] = str(fp)
     _save_team_entry(res, flush_now=True)
     return res
+
+
+class _ProxySelector:
+    """Thread-safe round-robin proxy selector with temporary failure/throttle cooldown."""
+
+    def __init__(self, proxies: List[str], max_cap: int = 6) -> None:
+        self.rotate_proxies = [p for p in proxies if "p.webshare.io" in p]
+        self.other_proxies = [p for p in proxies if "p.webshare.io" not in p]
+        self.ordered_proxies = self.rotate_proxies + self.other_proxies
+        self.max_attempts = min(max_cap, max(3, len(self.ordered_proxies))) if self.ordered_proxies else 1
+        self._cooldown: Dict[str, float] = {}
+        self._cursor: int = 0
+        self._lock = threading.Lock()
+
+    def pick(self, attempt: int) -> Optional[str]:
+        if not self.ordered_proxies:
+            return None
+        n_ord = len(self.ordered_proxies)
+        n_rot = len(self.rotate_proxies)
+        now = time.time()
+        if n_rot and attempt % 2 == 0:
+            cand = self.rotate_proxies[attempt % n_rot]
+            if self._cooldown.get(cand, 0.0) <= now:
+                return cand
+        with self._lock:
+            for _ in range(n_ord):
+                cand = self.ordered_proxies[self._cursor % n_ord]
+                self._cursor += 1
+                if self._cooldown.get(cand, 0.0) <= now:
+                    return cand
+            return min(self.ordered_proxies, key=lambda p: self._cooldown.get(p, 0.0))
+
+    def mark_cooldown(self, proxy_url: Optional[str], err_msg: str) -> None:
+        if not proxy_url:
+            return
+        is_rot = "p.webshare.io" in proxy_url
+        is_throttle = "ERR_TEMP_UNAVAILABLE" in err_msg or "RATE_LIMIT" in err_msg or "TOO_MANY" in err_msg
+        is_net = "ProxyError" in err_msg or "Tunnel connection failed" in err_msg or "ConnectTimeout" in err_msg
+        if is_rot:
+            sec = 2.0 if (is_throttle or is_net) else 0.5
+        else:
+            sec = 60.0 if is_throttle else (45.0 if is_net else 10.0)
+        with self._lock:
+            self._cooldown[proxy_url] = time.time() + sec
 
 
 @dataclass
@@ -501,6 +572,7 @@ class TeamCheckManager:
 
         self.running: bool = False
         self.paused: bool = False
+        self.scanning_files: bool = False
         self.started_at: float = 0.0
         self.config = TeamScanConfig()
 
@@ -524,35 +596,28 @@ class TeamCheckManager:
                 raise RuntimeError("Team scan is already running")
             if not ProtocolConfig.load().is_ready:
                 raise ValueError("protocol.json is not configured")
+            if not has_any_dat_file(DEFAULT_OUTPUT_DIR, recursive=True):
+                raise ValueError(f"ไม่พบไฟล์ .dat ใน {DEFAULT_OUTPUT_DIR}")
             proxies = parse_proxy_lines(load_proxies_text()) if cfg.use_proxy else []
             if proxies:
                 random.shuffle(proxies)
-
-            dat_files = sorted(
-                (p for p in DEFAULT_OUTPUT_DIR.rglob("*.dat") if p.is_file()),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            ) if DEFAULT_OUTPUT_DIR.is_dir() else []
-            if cfg.max_files > 0:
-                dat_files = dat_files[: cfg.max_files]
-            if not dat_files:
-                raise ValueError(f"ไม่พบไฟล์ .dat ใน {DEFAULT_OUTPUT_DIR}")
 
             self._stop_event.clear()
             self._pause_event.set()
             self.running = True
             self.paused = False
+            self.scanning_files = True
             self.started_at = time.time()
             self.config = cfg
-            self.total_files = len(dat_files)
+            self.total_files = 0
             self.scanned_count = 0
             self.matched_count = 0
             self.fail_count = 0
             self.results.clear()
             self.logs.clear()
 
-        self._log(f"เริ่มเช็คนักเตะในทีม: {len(dat_files)} ไฟล์ | คำค้น='{cfg.query or 'ทั้งหมด/ตัวแรร์'}'")
-        self._thread = threading.Thread(target=self._run_loop, args=(cfg, dat_files, proxies), daemon=True)
+        self._log(f"เริ่มเช็คนักเตะในทีม | คำค้น='{cfg.query or 'ทั้งหมด/ตัวแรร์'}' (กำลังรวบรวมไฟล์ .dat...)")
+        self._thread = threading.Thread(target=self._run_loop, args=(cfg, proxies), daemon=True)
         self._thread.start()
 
     def pause_toggle(self) -> bool:
@@ -577,116 +642,113 @@ class TeamCheckManager:
             self._pause_event.set()
             self._log("กำลังหยุดสแกน...")
 
-    def _run_loop(self, cfg: TeamScanConfig, dat_files: List[Path], proxies: List[str]) -> None:
+    def _run_loop(self, cfg: TeamScanConfig, proxies: List[str]) -> None:
         terms = [t.strip().lower() for t in cfg.query.split(",") if t.strip()]
         idx = 0
         idx_lock = threading.Lock()
         w_count = max(1, min(64, cfg.workers))
 
-        def _next_file() -> Optional[Path]:
-            nonlocal idx
-            with idx_lock:
-                if self._stop_event.is_set() or idx >= len(dat_files):
-                    return None
-                p = dat_files[idx]
-                idx += 1
-                return p
+        try:
+            dat_files = iter_dat_files(DEFAULT_OUTPUT_DIR, recursive=True, sort=False)
+            if len(dat_files) <= 5000:
+                dat_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            else:
+                dat_files.sort(key=lambda p: str(p))
+            if cfg.max_files > 0:
+                dat_files = dat_files[: cfg.max_files]
+            with self._lock:
+                self.total_files = len(dat_files)
+                self.scanning_files = False
+            self._log(f"สแกนพบ {len(dat_files):,} ไฟล์ .dat | เริ่มรัน {w_count} workers")
 
-        bad_proxies: set = set()
-        bad_lock = threading.Lock()
-        rotate_proxies = [p for p in proxies if "p.webshare.io" in p]
-        other_proxies = [p for p in proxies if "p.webshare.io" not in p]
-        ordered_proxies = rotate_proxies + other_proxies
-        max_attempts = 8 if ordered_proxies else 1
+            def _next_file() -> Optional[Path]:
+                nonlocal idx
+                with idx_lock:
+                    if self._stop_event.is_set() or idx >= len(dat_files):
+                        return None
+                    p = dat_files[idx]
+                    idx += 1
+                    return p
 
-        def _worker(wid: int) -> None:
-            cursor = wid
-            n_ord = len(ordered_proxies)
-            n_rot = len(rotate_proxies)
+            proxy_sel = _ProxySelector(proxies, max_cap=6)
+            max_attempts = proxy_sel.max_attempts
 
-            while not self._stop_event.is_set():
-                self._pause_event.wait()
-                fp = _next_file()
-                if fp is None:
-                    break
-                try:
-                    acc = PesDatAccount.from_file(fp)
-                except Exception:
-                    with self._lock:
-                        self.scanned_count += 1
-                        self.fail_count += 1
-                    continue
-
-                ok = False
-                last_err = ""
-                for attempt in range(max_attempts):
-                    if self._stop_event.is_set():
+            def _worker(wid: int) -> None:
+                while not self._stop_event.is_set():
+                    self._pause_event.wait()
+                    fp = _next_file()
+                    if fp is None:
                         break
-                    px: Optional[str] = None
-                    if n_rot and attempt % 2 == 0:
-                        px = rotate_proxies[attempt % n_rot]
-                    elif n_ord:
-                        for step in range(min(8, n_ord)):
-                            cand = ordered_proxies[(cursor + attempt + step) % n_ord]
-                            if cand not in bad_proxies:
-                                px = cand
-                                break
-                        if px is None:
-                            px = rotate_proxies[0] if n_rot else ordered_proxies[(cursor + attempt) % n_ord]
-                    cursor += w_count
                     try:
-                        cli = PesHttpClient(proxy=px, timeout=cfg.timeout_sec)
-                        info = cli.get_team_players(acc)
-                        _save_team_entry(info)
-                        players = info["players"]
-                        is_hit, matched, hit_cnt = match_account_players(
-                            players,
-                            terms=terms,
-                            min_stars=cfg.min_stars,
-                            card_types=cfg.card_types,
-                            target_ids=cfg.target_ids,
-                            match_mode=cfg.match_mode,
-                        )
-
-                        should_record = is_hit or not cfg.skip_empty
+                        acc = PesDatAccount.from_file(fp)
+                    except Exception:
                         with self._lock:
                             self.scanned_count += 1
-                            if is_hit:
-                                self.matched_count += 1
-                            if should_record:
-                                self.results.appendleft({
-                                    "user_code": info["user_code"],
-                                    "coins": info["coins"],
-                                    "gp": info["gp"],
-                                    "total_players": info["total_players"],
-                                    "matched_players": matched[:12],
-                                    "top_players": players[:10],
-                                    "hit_count": hit_cnt,
-                                    "ts": time.strftime("%H:%M:%S"),
-                                })
-                        if should_record:
-                            show = matched[:4] if matched else players[:4]
-                            names = ", ".join(f"{p['name']}({p['ovr']})" for p in show)
-                            self._log(f"[W{wid + 1}] {info['user_code']} ({info['total_players']}คน): {names}")
-                        ok = True
-                        break
-                    except PesApiError as exc:
-                        last_err = str(exc)
-                        if getattr(exc, "category", "") == "account_invalid":
+                            self.fail_count += 1
+                        continue
+
+                    ok = False
+                    last_err = ""
+                    for attempt in range(max_attempts):
+                        if self._stop_event.is_set():
                             break
-                    except Exception as exc:
-                        last_err = str(exc)
-                        if px and "p.webshare.io" not in px and ("ProxyError" in last_err or "Tunnel connection failed" in last_err or "ConnectTimeout" in last_err):
-                            with bad_lock:
-                                bad_proxies.add(px)
+                        px = proxy_sel.pick(attempt)
+                        try:
+                            cli = PesHttpClient(proxy=px, timeout=cfg.timeout_sec)
+                            info = cli.get_team_players(acc)
+                            _save_team_entry(info)
+                            players = info["players"]
+                            is_hit, matched, hit_cnt = match_account_players(
+                                players,
+                                terms=terms,
+                                min_stars=cfg.min_stars,
+                                card_types=cfg.card_types,
+                                target_ids=cfg.target_ids,
+                                match_mode=cfg.match_mode,
+                            )
 
-                if not ok and not self._stop_event.is_set():
-                    with self._lock:
-                        self.scanned_count += 1
-                        self.fail_count += 1
-                    self._log(f"[W{wid + 1}] FAIL {acc.user_code}: {last_err[:90]}")
+                            should_record = is_hit or not cfg.skip_empty
+                            with self._lock:
+                                self.scanned_count += 1
+                                if is_hit:
+                                    self.matched_count += 1
+                                if should_record:
+                                    self.results.appendleft({
+                                        "user_code": info["user_code"],
+                                        "coins": info["coins"],
+                                        "gp": info["gp"],
+                                        "total_players": info["total_players"],
+                                        "matched_players": matched[:12],
+                                        "top_players": players[:10],
+                                        "hit_count": hit_cnt,
+                                        "ts": time.strftime("%H:%M:%S"),
+                                    })
+                            if should_record:
+                                show = matched[:4] if matched else players[:4]
+                                names = ", ".join(f"{p['name']}({p['ovr']})" for p in show)
+                                self._log(f"[W{wid + 1}] {info['user_code']} ({info['total_players']}คน): {names}")
+                            ok = True
+                            break
+                        except PesApiError as exc:
+                            last_err = str(exc)
+                            if getattr(exc, "category", "") in ("permanent_account", "global_config", "account_invalid"):
+                                break
+                            proxy_sel.mark_cooldown(px, last_err)
+                        except Exception as exc:
+                            last_err = str(exc)
+                            proxy_sel.mark_cooldown(px, last_err)
 
-        try:
+                        if attempt + 1 < max_attempts:
+                            delay = min(2.0, 0.25 * (2 ** min(attempt, 3))) + random.uniform(0.05, 0.2)
+                            if self._stop_event.wait(delay):
+                                break
+
+                    if not ok and not self._stop_event.is_set():
+                        with self._lock:
+                            self.scanned_count += 1
+                            self.fail_count += 1
+                        self._log(f"[W{wid + 1}] FAIL {acc.user_code}: {last_err[:90]}")
+
             with ThreadPoolExecutor(max_workers=w_count) as ex:
                 futs = [ex.submit(_worker, i) for i in range(w_count)]
                 for f in futs:
@@ -694,6 +756,7 @@ class TeamCheckManager:
         finally:
             _flush_team_cache(force=True)
             with self._lock:
+                self.scanning_files = False
                 self.running = False
                 self.paused = False
             self._log(f"สแกนเสร็จสิ้น: {self.scanned_count}/{self.total_files} | เจอตรงเงื่อนไข {self.matched_count}")
@@ -705,6 +768,7 @@ class TeamCheckManager:
             return {
                 "running": self.running,
                 "paused": self.paused,
+                "scanning_files": self.scanning_files,
                 "elapsed_sec": elapsed,
                 "total_files": self.total_files,
                 "scanned_count": self.scanned_count,

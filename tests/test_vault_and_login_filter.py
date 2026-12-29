@@ -20,9 +20,12 @@ if str(ROOT) not in sys.path:
 from fastapi.testclient import TestClient
 
 from pes_api import cli, server
-from pes_api.client.pes_http import PesApiError, PesHttpClient, classify_konami_result
-from pes_api.flows import dat_vault, reroll_runner
+from pes_api.client import pes_http, player_db
+from pes_api.client.pes_http import PesApiError, PesHttpClient, ProtocolConfig, classify_konami_result
+from pes_api.flows import dat_vault, gacha_runner, reroll_runner, team_checker
+from pes_api.flows.gacha_runner import GachaManager, GachaRunConfig
 from pes_api.flows.reroll_runner import DailyConfig, DailyManager
+from pes_api.flows.team_checker import TeamCheckManager, TeamScanConfig
 from pes_api.models.dat_account import PesDatAccount
 
 
@@ -492,11 +495,213 @@ class TestDatVaultAndFiltering(unittest.TestCase):
 
     def test_html_dom_refs_valid(self) -> None:
         import re
+        import shutil
+        import subprocess
+        from collections import Counter
+
         html = (ROOT / "pes_api" / "web" / "index.html").read_text(encoding="utf-8")
-        ids = set(re.findall(r'id="([^"]+)"', html))
+        html_body = html.split("<script>")[0]
+        raw_ids = re.findall(r'\bid="([^"]+)"', html_body)
+        dups = {k: v for k, v in Counter(raw_ids).items() if v > 1}
+        self.assertEqual(dups, {})
+        ids = set(raw_ids)
         js = html.split("<script>")[1].split("</script>")[0]
         refs = set(re.findall(r"\$\('([^']+)'\)", js))
         self.assertEqual(sorted(refs - ids), [])
+
+        top_decls = re.findall(r"^(?:let|const|function)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b", js, re.M)
+        dup_js = {k: v for k, v in Counter(top_decls).items() if v > 1}
+        self.assertEqual(dup_js, {})
+
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_tmp = self.base / "check_index.js"
+            js_tmp.write_text(js, encoding="utf-8")
+            proc = subprocess.run([node_bin, "--check", str(js_tmp)], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+
+class TestTeamAndPlayerDbFixes(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.accounts_dir = self.base / "accounts"
+        self.accounts_dir.mkdir(parents=True, exist_ok=True)
+        self.proxy_file = self.base / "proxy.txt"
+        self.proxy_file.write_text("127.0.0.1:8081:u:p\n127.0.0.2:8082:u:p\n127.0.0.3:8083:u:p\n", encoding="utf-8")
+        self.team_cache = self.base / "team_cache.json"
+        self.player_cache = self.base / "player_cache.json"
+        self.player_index = self.base / "player_index.json"
+
+        self.patches = [
+            patch.object(reroll_runner, "DEFAULT_PROXY_FILE", self.proxy_file),
+            patch.object(team_checker, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(team_checker, "DEFAULT_TEAM_CACHE", self.team_cache),
+            patch.object(team_checker, "_TEAM_MEM_CACHE", None),
+            patch.object(team_checker, "_TEAM_DIRTY", False),
+            patch.object(team_checker, "_TEAM_LAST_FLUSH", 0.0),
+            patch.object(gacha_runner, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(player_db, "DEFAULT_PLAYER_CACHE", self.player_cache),
+            patch.object(player_db, "DEFAULT_PLAYER_INDEX", self.player_index),
+            patch.object(player_db, "_MEM_CACHE", None),
+            patch.object(player_db, "_INDEX_CACHE", {}),
+            patch.object(player_db, "_NEG_CACHE", {}),
+            patch.object(player_db, "_EFHUB_COOLDOWN_UNTIL", 0.0),
+            patch.object(player_db, "_EFHUB_FAIL_STREAK", 0),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in reversed(self.patches):
+            p.stop()
+        self.tmp.cleanup()
+
+    def test_player_db_no_backtracking_singleflight_and_circuit_breaker(self) -> None:
+        import threading
+
+        # 1. Adversarial huge HTML that previously triggered O(N^2) DOTALL regex backtracking must finish fast.
+        adversarial = "<title>Just a moment - Test - Foo Bar</title>" + ("   " * 20000) + "---" + ("x " * 30000)
+        ok_html = '<title>Lionel Messi — 105 OVR | eFootball Hub</title><div>{"playerType":7}</div>'
+
+        calls: dict[int, int] = {}
+        call_lock = threading.Lock()
+
+        def fake_get(url: str, headers=None, timeout=5):
+            pid = int(url.rstrip("/").split("/")[-1])
+            with call_lock:
+                calls[pid] = calls.get(pid, 0) + 1
+            resp = MagicMock()
+            if pid == 999:
+                resp.status_code = 200
+                resp.text = adversarial
+            elif pid in (4031, 4032):
+                resp.status_code = 403
+                resp.text = "Forbidden"
+            else:
+                time.sleep(0.05)
+                resp.status_code = 200
+                resp.text = ok_html
+            return resp
+
+        with patch.object(player_db.requests, "get", side_effect=fake_get):
+            t0 = time.perf_counter()
+            res_adv = player_db.resolve_players([999], cache_path=self.player_cache)
+            elapsed = time.perf_counter() - t0
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual(res_adv[999]["ovr"], 0)
+            self.assertEqual(res_adv[999]["name"], "Player #999")
+
+            # 2. Concurrent threads requesting the same PIDs perform single-flight dedup (only 1 request per PID).
+            results_list = []
+            errs = []
+
+            def _worker():
+                try:
+                    results_list.append(player_db.resolve_players([101, 102], cache_path=self.player_cache))
+                except Exception as exc:
+                    errs.append(exc)
+
+            threads = [threading.Thread(target=_worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+            self.assertEqual(errs, [])
+            self.assertEqual(len(results_list), 8)
+            self.assertEqual(calls[101], 1)
+            self.assertEqual(calls[102], 1)
+            self.assertEqual(results_list[0][101]["name"], "Lionel Messi")
+            self.assertEqual(results_list[0][101]["ovr"], 105)
+            self.assertEqual(results_list[0][101]["card_type"], "BIG_TIME")
+            self.assertTrue(self.player_cache.is_file())
+
+            # 3. Repeated 403 opens circuit breaker so subsequent unknown PID does not hit HTTP.
+            player_db.resolve_players([4031, 4032], cache_path=self.player_cache)
+            calls_before = sum(calls.values())
+            player_db.resolve_players([4033], cache_path=self.player_cache)
+            self.assertEqual(sum(calls.values()), calls_before)
+
+    def test_team_check_and_gacha_stop_on_permanent_error(self) -> None:
+        acc_ok, _ = _make_dat("TEAMOK", 11, coin=250)
+        acc_ok.save(self.accounts_dir, "[250]-TEAMOK.dat")
+        acc_ban, _ = _make_dat("TEAMBAN", 12, coin=50)
+        acc_ban.save(self.accounts_dir, "[50]-TEAMBAN.dat")
+
+        team_calls: dict[str, int] = {}
+
+        def fake_get_team(_self, account: PesDatAccount):
+            team_calls[account.user_code] = team_calls.get(account.user_code, 0) + 1
+            if account.user_code == "TEAMBAN":
+                raise PesApiError("CMD_LOGIN", "ERR_BANNED")
+            return {
+                "user_code": "TEAMOK",
+                "user_id": 11,
+                "coins": 250,
+                "gp": 9000,
+                "total_players": 1,
+                "special_count": 1,
+                "players": [
+                    {
+                        "id": 89000000000001,
+                        "name": "Zico",
+                        "ovr": 102,
+                        "stars": 5,
+                        "rarity": 4,
+                        "type": "EPIC",
+                        "level": 1,
+                        "level_limit": 30,
+                        "uniform_number": 10,
+                        "in_main_squad": True,
+                        "is_lock": False,
+                    }
+                ],
+            }
+
+        mgr = TeamCheckManager()
+        with (
+            patch.object(ProtocolConfig, "load", return_value=MagicMock(is_ready=True)),
+            patch.object(PesHttpClient, "get_team_players", fake_get_team),
+        ):
+            mgr.start(TeamScanConfig(card_types=["EPIC"], workers=2, use_proxy=True, timeout_sec=5))
+            deadline = time.time() + 10
+            while mgr.running and time.time() < deadline:
+                time.sleep(0.05)
+
+        snap = mgr.snapshot()
+        self.assertFalse(snap["running"])
+        self.assertEqual(snap["total_files"], 2)
+        self.assertEqual(snap["scanned_count"], 2)
+        self.assertEqual(snap["matched_count"], 1)
+        self.assertEqual(snap["fail_count"], 1)
+        # Banned account broke immediately after 1 attempt (not retried 6/8 times across proxies).
+        self.assertEqual(team_calls["TEAMBAN"], 1)
+        self.assertTrue(self.team_cache.is_file())
+        cached = json.loads(self.team_cache.read_text(encoding="utf-8"))
+        self.assertIn("TEAMOK", cached)
+
+        # GachaManager respects min_coins filter via extract_coin_tag and skips TEAMBAN (< 100 coins).
+        gacha_calls: list[str] = []
+
+        def fake_spin(_self, account: PesDatAccount, **_kwargs):
+            gacha_calls.append(account.user_code)
+            raise PesApiError("CMD_LOGIN", "ERR_INVALID_AUTH")
+
+        gmgr = GachaManager()
+        with (
+            patch.object(ProtocolConfig, "load", return_value=MagicMock(is_ready=True)),
+            patch.object(PesHttpClient, "use_myclub_agent_multi", fake_spin),
+        ):
+            gmgr.start(GachaRunConfig(agent_id=999, source="accounts", min_coins=100, workers=2, use_proxy=True))
+            deadline = time.time() + 10
+            while gmgr.running and time.time() < deadline:
+                time.sleep(0.05)
+
+        gsnap = gmgr.snapshot()
+        self.assertFalse(gsnap["running"])
+        self.assertEqual(gsnap["total_accounts"], 1)
+        self.assertEqual(gacha_calls, ["TEAMOK"])
 
 
 if __name__ == "__main__":

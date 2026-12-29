@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from ..analysis.extract_endpoints import summarize_capture
 from ..models.dat_account import DEFAULT_DAT_VERSION, PesDatAccount
 from .entry_template import build_myclub_entry_payload
-from .player_db import resolve_players
+from .player_db import ensure_player_index_best_effort, resolve_players
 
 DEFAULT_PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "protocol.json"
 
@@ -797,6 +797,8 @@ class PesHttpClient:
                 break
 
         pids = [int((p.get("gameplayer_id") or {}).get("id") or 0) for p in gpl]
+        if pids:
+            ensure_player_index_best_effort()
         resolved = resolve_players(pids)
 
         players: List[Dict[str, Any]] = []
@@ -949,6 +951,8 @@ class PesHttpClient:
                 pid = int((p.get("gameplayer_id") or {}).get("id") or 0)
                 if pid > 0:
                     pickup_ids.append(pid)
+        if pickup_ids:
+            ensure_player_index_best_effort()
         resolved = resolve_players(pickup_ids) if pickup_ids else {}
 
         agents: List[Dict[str, Any]] = []
@@ -1068,6 +1072,8 @@ class PesHttpClient:
 
             if stop_ct_set or stop_pid_set:
                 batch_pids = [int((gp_obj.get("gameplayer_id") or {}).get("id") or 0) for gp_obj in batch_raw]
+                if batch_pids:
+                    ensure_player_index_best_effort()
                 batch_info = resolve_players(batch_pids)
                 hit_here = False
                 for pid in batch_pids:

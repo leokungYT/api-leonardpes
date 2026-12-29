@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import random
 import threading
 import time
@@ -15,11 +16,11 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
 from ..client.pes_http import PesApiError, PesHttpClient, ProtocolConfig
-from ..models.dat_account import PesDatAccount
+from ..models.dat_account import PesDatAccount, extract_coin_tag, has_any_dat_file, iter_dat_files
 from .dat_vault import DEFAULT_INBOX_DIR, _parse_single_or_multiline, invalidate_vault_cache
 from .id_creator import DEFAULT_OUTPUT_DIR
 from .reroll_runner import load_proxies_text, parse_proxy_lines
-from .team_checker import _flush_team_cache, _save_team_entry, find_dat_by_user_code, normalize_card_type
+from .team_checker import _ProxySelector, _flush_team_cache, _save_team_entry, find_dat_by_user_code, normalize_card_type
 
 _AGENTS_LOCK = threading.Lock()
 _AGENTS_CACHE: List[Dict[str, Any]] = []
@@ -47,13 +48,24 @@ def fetch_live_agents_snapshot(
         if fp is not None:
             acc = PesDatAccount.from_file(fp)
     if acc is None and DEFAULT_OUTPUT_DIR.is_dir():
-        for p in DEFAULT_OUTPUT_DIR.rglob("*.dat"):
-            if p.is_file():
-                try:
-                    acc = PesDatAccount.from_file(p)
-                    break
-                except Exception:
-                    continue
+        stack = [str(DEFAULT_OUTPUT_DIR)]
+        while stack and acc is None:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        name = entry.name
+                        if entry.is_dir(follow_symlinks=False):
+                            if not name.startswith(".") and name != "__pycache__" and not name.startswith("backup_"):
+                                stack.append(entry.path)
+                        elif name.lower().endswith(".dat") and entry.is_file(follow_symlinks=False):
+                            try:
+                                acc = PesDatAccount.from_file(entry.path)
+                                break
+                            except Exception:
+                                continue
+            except OSError:
+                continue
     if acc is None:
         raise FileNotFoundError("ไม่พบไฟล์ .dat ใน accounts/ สำหรับดึงข้อมูลตู้จากเซิร์ฟเวอร์")
 
@@ -129,6 +141,7 @@ class GachaManager:
 
         self.running: bool = False
         self.paused: bool = False
+        self.scanning_files: bool = False
         self.started_at: float = 0.0
         self.config: Optional[GachaRunConfig] = None
 
@@ -156,39 +169,18 @@ class GachaManager:
             if not ProtocolConfig.load().is_ready:
                 raise ValueError("protocol.json is not configured")
 
-            accounts_queue: List[Any] = []  # PesDatAccount or Path
+            accounts_queue: Optional[List[Any]] = None  # non-None when source == "uploaded"
+            src_dir: Optional[Path] = None
             if cfg.source == "uploaded":
                 accounts_queue = decode_uploaded_accounts(cfg.uploaded_items)
                 if not accounts_queue:
                     raise ValueError("ไม่พบไฟล์ .dat ที่ใช้งานได้ในไฟล์ที่ลากลงมา")
+                if cfg.max_accounts > 0:
+                    accounts_queue = accounts_queue[: cfg.max_accounts]
             else:
                 src_dir = DEFAULT_INBOX_DIR if cfg.source == "inbox" else DEFAULT_OUTPUT_DIR
-                files = sorted(
-                    (p for p in src_dir.rglob("*.dat") if p.is_file()),
-                    key=lambda p: p.stat().st_mtime,
-                    reverse=True,
-                ) if src_dir.is_dir() else []
-                if cfg.min_coins > 0:
-                    # Fast filename pre-filter when _C{coins}_ marker exists; others still parsed cleanly
-                    filtered_files: List[Path] = []
-                    for p in files:
-                        try:
-                            acc = PesDatAccount.from_file(p)
-                            if acc.coin is not None and acc.coin < cfg.min_coins:
-                                continue
-                            filtered_files.append(p)
-                        except Exception:
-                            continue
-                        if cfg.max_accounts > 0 and len(filtered_files) >= cfg.max_accounts:
-                            break
-                    accounts_queue = filtered_files
-                else:
-                    accounts_queue = files[: cfg.max_accounts] if cfg.max_accounts > 0 else files
-                if not accounts_queue:
-                    raise ValueError(f"ไม่พบไฟล์ .dat ที่ตรงเงื่อนไขใน {src_dir}")
-
-            if cfg.source == "uploaded" and cfg.max_accounts > 0:
-                accounts_queue = accounts_queue[: cfg.max_accounts]
+                if not has_any_dat_file(src_dir, recursive=True):
+                    raise ValueError(f"ไม่พบไฟล์ .dat ใน {src_dir}")
 
             proxies = parse_proxy_lines(load_proxies_text()) if cfg.use_proxy else []
             if proxies:
@@ -198,9 +190,10 @@ class GachaManager:
             self._pause_event.set()
             self.running = True
             self.paused = False
+            self.scanning_files = accounts_queue is None
             self.started_at = time.time()
             self.config = cfg
-            self.total_accounts = len(accounts_queue)
+            self.total_accounts = len(accounts_queue) if accounts_queue is not None else 0
             self.processed_count = 0
             self.spins_total = 0
             self.hit_count = 0
@@ -210,11 +203,16 @@ class GachaManager:
             self.hit_dat_bytes.clear()
             self.logs.clear()
 
+        count_lbl = f"{len(accounts_queue)} ไอดี" if accounts_queue is not None else "กำลังรวบรวมไฟล์ .dat..."
         self._log(
-            f"เริ่มสุ่มตู้ #{cfg.agent_id}: {len(accounts_queue)} ไอดี | รอบ={'All-in' if cfg.rounds == 0 else cfg.rounds} | "
+            f"เริ่มสุ่มตู้ #{cfg.agent_id}: {count_lbl} | รอบ={'All-in' if cfg.rounds == 0 else cfg.rounds} | "
             f"ต่อรอบ=x{cfg.count_per_round} | {cfg.buy_type}"
         )
-        self._thread = threading.Thread(target=self._run_loop, args=(cfg, accounts_queue, proxies), daemon=True)
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            args=(cfg, accounts_queue, src_dir, proxies),
+            daemon=True,
+        )
         self._thread.start()
 
     def pause_toggle(self) -> bool:
@@ -239,134 +237,164 @@ class GachaManager:
             self._pause_event.set()
             self._log("กำลังหยุดสุ่ม...")
 
-    def _run_loop(self, cfg: GachaRunConfig, items: List[Any], proxies: List[str]) -> None:
+    def _run_loop(
+        self,
+        cfg: GachaRunConfig,
+        uploaded_items: Optional[List[Any]],
+        src_dir: Optional[Path],
+        proxies: List[str],
+    ) -> None:
         idx = 0
         idx_lock = threading.Lock()
-        bad_proxies: set = set()
-        bad_lock = threading.Lock()
-        rotate_proxies = [p for p in proxies if "p.webshare.io" in p]
-        other_proxies = [p for p in proxies if "p.webshare.io" not in p]
-        ordered_proxies = rotate_proxies + other_proxies
+        proxy_sel = _ProxySelector(proxies, max_cap=6)
         w_count = max(1, min(32, cfg.workers))
-        max_attempts = 6 if ordered_proxies else 1
+        max_attempts = proxy_sel.max_attempts
         hit_ct_set = {normalize_card_type(c) for c in (cfg.stop_card_types or ["BIG_TIME", "EPIC", "SHOW_TIME"]) if c}
 
-        def _next_item() -> Optional[Any]:
-            nonlocal idx
-            with idx_lock:
-                if self._stop_event.is_set() or idx >= len(items):
-                    return None
-                it = items[idx]
-                idx += 1
-                return it
-
-        def _worker(wid: int) -> None:
-            cursor = wid
-            n_ord = len(ordered_proxies)
-            n_rot = len(rotate_proxies)
-
-            while not self._stop_event.is_set():
-                self._pause_event.wait()
-                it = _next_item()
-                if it is None:
-                    break
-                try:
-                    acc = it if isinstance(it, PesDatAccount) else PesDatAccount.from_file(it)
-                except Exception:
-                    with self._lock:
-                        self.processed_count += 1
-                        self.fail_count += 1
-                    continue
-
-                ok = False
-                last_err = ""
-                for attempt in range(max_attempts):
-                    if self._stop_event.is_set():
-                        break
-                    px: Optional[str] = None
-                    if n_rot and attempt % 2 == 0:
-                        px = rotate_proxies[attempt % n_rot]
-                    elif n_ord:
-                        for step in range(min(6, n_ord)):
-                            cand = ordered_proxies[(cursor + attempt + step) % n_ord]
-                            if cand not in bad_proxies:
-                                px = cand
-                                break
-                        if px is None:
-                            px = rotate_proxies[0] if n_rot else ordered_proxies[(cursor + attempt) % n_ord]
-                    cursor += w_count
-
-                    try:
-                        cli = PesHttpClient(proxy=px, timeout=cfg.timeout_sec)
-                        res = cli.use_myclub_agent_multi(
-                            acc,
-                            agent_id=cfg.agent_id,
-                            rounds=cfg.rounds,
-                            count_per_round=cfg.count_per_round,
-                            buy_type=cfg.buy_type,
-                            stop_card_types=list(hit_ct_set) if cfg.stop_on_hit else None,
-                            stop_player_ids=cfg.stop_player_ids if cfg.stop_on_hit else None,
-                        )
-                        # Persist updated coins/auth_code if backed by a file on disk
-                        if isinstance(it, Path) and it.is_file():
+        try:
+            items: List[Any] = list(uploaded_items) if uploaded_items is not None else []
+            if uploaded_items is None and src_dir is not None:
+                files = iter_dat_files(src_dir, recursive=True, sort=False)
+                if len(files) <= 5000:
+                    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                else:
+                    files.sort(key=lambda p: str(p))
+                if cfg.min_coins > 0:
+                    filtered_files: List[Path] = []
+                    for p in files:
+                        if self._stop_event.is_set():
+                            break
+                        tag_coin = extract_coin_tag(p.name)
+                        if tag_coin is not None and tag_coin < cfg.min_coins:
+                            continue
+                        if tag_coin is None:
                             try:
-                                res["account"].save(it)
-                                invalidate_vault_cache()
+                                acc = PesDatAccount.from_file(p)
+                                if acc.coin is not None and acc.coin < cfg.min_coins:
+                                    continue
                             except Exception:
-                                pass
-                        _save_team_entry(res)
+                                continue
+                        filtered_files.append(p)
+                        if cfg.max_accounts > 0 and len(filtered_files) >= cfg.max_accounts:
+                            break
+                    items = filtered_files
+                else:
+                    items = files[: cfg.max_accounts] if cfg.max_accounts > 0 else files
+                with self._lock:
+                    self.total_accounts = len(items)
+                    self.scanning_files = False
+                self._log(f"สแกนพบ {len(items):,} ไอดีที่ตรงเงื่อนไข | เริ่มรัน {w_count} workers")
 
-                        pulled = res["pulled_players"]
-                        hits = [p for p in pulled if normalize_card_type(p.get("type")) in hit_ct_set]
-                        is_hit = bool(hits)
+            def _next_item() -> Optional[Any]:
+                nonlocal idx
+                with idx_lock:
+                    if self._stop_event.is_set() or idx >= len(items):
+                        return None
+                    it = items[idx]
+                    idx += 1
+                    return it
+
+            def _worker(wid: int) -> None:
+                while not self._stop_event.is_set():
+                    self._pause_event.wait()
+                    it = _next_item()
+                    if it is None:
+                        break
+                    try:
+                        acc = it if isinstance(it, PesDatAccount) else PesDatAccount.from_file(it)
+                    except Exception:
                         with self._lock:
                             self.processed_count += 1
-                            self.spins_total += int(res.get("spins_done") or 0)
-                            if is_hit:
-                                self.hit_count += 1
-                                self.hit_codes.append(res["user_code"])
+                            self.fail_count += 1
+                        continue
+
+                    ok = False
+                    last_err = ""
+                    for attempt in range(max_attempts):
+                        if self._stop_event.is_set():
+                            break
+                        px = proxy_sel.pick(attempt)
+
+                        try:
+                            cli = PesHttpClient(proxy=px, timeout=cfg.timeout_sec)
+                            res = cli.use_myclub_agent_multi(
+                                acc,
+                                agent_id=cfg.agent_id,
+                                rounds=cfg.rounds,
+                                count_per_round=cfg.count_per_round,
+                                buy_type=cfg.buy_type,
+                                stop_card_types=list(hit_ct_set) if cfg.stop_on_hit else None,
+                                stop_player_ids=cfg.stop_player_ids if cfg.stop_on_hit else None,
+                            )
+                            # Persist updated coins/auth_code if backed by a file on disk
+                            if isinstance(it, Path) and it.is_file():
                                 try:
-                                    self.hit_dat_bytes[res["user_code"]] = res["account"].to_dat_bytes()
+                                    res["account"].save(it)
+                                    invalidate_vault_cache()
                                 except Exception:
                                     pass
-                            self.results.appendleft({
-                                "user_code": res["user_code"],
-                                "coins": res["coins"],
-                                "gp": res["gp"],
-                                "spins_done": res["spins_done"],
-                                "stop_reason": res["stop_reason"],
-                                "is_hit": is_hit,
-                                "pulled_players": pulled[:12],
-                                "ts": time.strftime("%H:%M:%S"),
-                            })
-                        top_txt = ", ".join(f"{p['name']}({p['ovr']})" for p in (hits or pulled)[:4])
-                        self._log(f"[W{wid + 1}] {res['user_code']} x{res['spins_done']} ({res['coins']}C): {top_txt}")
-                        ok = True
-                        break
-                    except PesApiError as exc:
-                        last_err = str(exc)
-                        if exc.command == "CMD_USE_MYCLUB_AGENT" or getattr(exc, "category", "") == "account_invalid":
+                            _save_team_entry(res)
+
+                            pulled = res["pulled_players"]
+                            hits = [p for p in pulled if normalize_card_type(p.get("type")) in hit_ct_set]
+                            is_hit = bool(hits)
+                            with self._lock:
+                                self.processed_count += 1
+                                self.spins_total += int(res.get("spins_done") or 0)
+                                if is_hit:
+                                    self.hit_count += 1
+                                    self.hit_codes.append(res["user_code"])
+                                    try:
+                                        self.hit_dat_bytes[res["user_code"]] = res["account"].to_dat_bytes()
+                                    except Exception:
+                                        pass
+                                self.results.appendleft({
+                                    "user_code": res["user_code"],
+                                    "coins": res["coins"],
+                                    "gp": res["gp"],
+                                    "spins_done": res["spins_done"],
+                                    "stop_reason": res["stop_reason"],
+                                    "is_hit": is_hit,
+                                    "pulled_players": pulled[:12],
+                                    "ts": time.strftime("%H:%M:%S"),
+                                })
+                            top_txt = ", ".join(f"{p['name']}({p['ovr']})" for p in (hits or pulled)[:4])
+                            self._log(f"[W{wid + 1}] {res['user_code']} x{res['spins_done']} ({res['coins']}C): {top_txt}")
+                            ok = True
                             break
-                    except Exception as exc:
-                        last_err = str(exc)
-                        if px and "p.webshare.io" not in px and ("ProxyError" in last_err or "Tunnel connection failed" in last_err or "ConnectTimeout" in last_err):
-                            with bad_lock:
-                                bad_proxies.add(px)
+                        except PesApiError as exc:
+                            last_err = str(exc)
+                            if exc.command == "CMD_USE_MYCLUB_AGENT" or getattr(exc, "category", "") in (
+                                "permanent_account",
+                                "global_config",
+                                "account_invalid",
+                            ):
+                                break
+                            proxy_sel.mark_cooldown(px, last_err)
+                        except Exception as exc:
+                            last_err = str(exc)
+                            proxy_sel.mark_cooldown(px, last_err)
 
-                if not ok and not self._stop_event.is_set():
-                    with self._lock:
-                        self.processed_count += 1
-                        self.fail_count += 1
-                    self._log(f"[W{wid + 1}] {acc.user_code}: {last_err[:90]}")
+                        if attempt + 1 < max_attempts:
+                            delay = min(2.0, 0.25 * (2 ** min(attempt, 3))) + random.uniform(0.05, 0.2)
+                            if self._stop_event.wait(delay):
+                                break
 
-        try:
-            with ThreadPoolExecutor(max_workers=w_count) as ex:
-                futs = [ex.submit(_worker, i) for i in range(w_count)]
-                for f in futs:
-                    f.result()
+                    if not ok and not self._stop_event.is_set():
+                        with self._lock:
+                            self.processed_count += 1
+                            self.fail_count += 1
+                        self._log(f"[W{wid + 1}] {acc.user_code}: {last_err[:90]}")
+
+            if items:
+                with ThreadPoolExecutor(max_workers=w_count) as ex:
+                    futs = [ex.submit(_worker, i) for i in range(w_count)]
+                    for f in futs:
+                        f.result()
         finally:
             _flush_team_cache(force=True)
             with self._lock:
+                self.scanning_files = False
                 self.running = False
                 self.paused = False
             self._log(f"สุ่มเสร็จสิ้น: {self.processed_count}/{self.total_accounts} ไอดี | ยิงไป {self.spins_total} รอบ | เจอแรร์ {self.hit_count}")
@@ -387,6 +415,7 @@ class GachaManager:
             return {
                 "running": self.running,
                 "paused": self.paused,
+                "scanning_files": self.scanning_files,
                 "elapsed_sec": elapsed,
                 "total_accounts": self.total_accounts,
                 "processed_count": self.processed_count,
