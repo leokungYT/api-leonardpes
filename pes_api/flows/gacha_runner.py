@@ -27,6 +27,103 @@ _AGENTS_LOCK = threading.Lock()
 _AGENTS_CACHE: List[Dict[str, Any]] = []
 _AGENTS_UPDATED_AT: float = 0.0
 DEFAULT_GACHA_LAST_RUN = Path(__file__).resolve().parents[1] / "gacha_last_run.json"
+DEFAULT_GACHA_CONFIG = Path(__file__).resolve().parents[1] / "gacha_config.json"
+
+
+def normalize_gacha_config(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize saved gacha preset fields into a consistent JSON-serializable dict."""
+    src = str(raw.get("source") or "accounts").strip()
+    if src not in ("accounts", "inbox", "uploaded"):
+        src = "accounts"
+    buy_type = str(raw.get("buy_type") or "BUY_BY_COIN").strip()
+    if buy_type not in ("BUY_BY_COIN", "BUY_BY_GP", "BUY_BY_TICKET"):
+        buy_type = "BUY_BY_COIN"
+    cards_out: List[Dict[str, Any]] = []
+    seen_pids = set()
+    for c in raw.get("target_cards") or []:
+        if not isinstance(c, dict):
+            continue
+        try:
+            pid = int(c.get("id") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid <= 0 or pid in seen_pids:
+            continue
+        seen_pids.add(pid)
+        cards_out.append({
+            "id": pid,
+            "name": str(c.get("name") or f"Player #{pid}"),
+            "ovr": int(c.get("ovr") or 0),
+            "card_type": str(c.get("card_type") or "STANDARD"),
+        })
+    try:
+        agent_id = max(0, int(raw.get("agent_id") or 0))
+    except (TypeError, ValueError):
+        agent_id = 0
+    try:
+        rounds = max(0, min(50, int(raw.get("rounds") if raw.get("rounds") is not None else 1)))
+    except (TypeError, ValueError):
+        rounds = 1
+    try:
+        count_per_round = max(1, min(10, int(raw.get("count_per_round") or 1)))
+    except (TypeError, ValueError):
+        count_per_round = 1
+    try:
+        min_coins = max(0, min(100000, int(raw.get("min_coins") if raw.get("min_coins") is not None else 100)))
+    except (TypeError, ValueError):
+        min_coins = 100
+    try:
+        max_accounts = max(0, min(500000, int(raw.get("max_accounts") or 0)))
+    except (TypeError, ValueError):
+        max_accounts = 0
+    try:
+        workers = max(1, min(512, int(raw.get("workers") or 8)))
+    except (TypeError, ValueError):
+        workers = 8
+    return {
+        "agent_id": agent_id,
+        "agent_title": str(raw.get("agent_title") or ""),
+        "source": src,
+        "rounds": rounds,
+        "count_per_round": count_per_round,
+        "buy_type": buy_type,
+        "min_coins": min_coins,
+        "max_accounts": max_accounts,
+        "workers": workers,
+        "stop_on_hit": bool(raw.get("stop_on_hit", True)),
+        "use_proxy": bool(raw.get("use_proxy", True)),
+        "target_cards": cards_out,
+        "updated_at": str(raw.get("updated_at") or time.strftime("%Y-%m-%d %H:%M:%S")),
+    }
+
+
+def load_saved_gacha_config() -> Optional[Dict[str, Any]]:
+    """Return persisted gacha box/runner config from disk, or ``None`` if absent."""
+    if not DEFAULT_GACHA_CONFIG.is_file():
+        return None
+    try:
+        raw = json.loads(DEFAULT_GACHA_CONFIG.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return normalize_gacha_config(raw)
+    except Exception:
+        pass
+    return None
+
+
+def save_gacha_config(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Persist gacha box/runner config atomically to ``DEFAULT_GACHA_CONFIG``."""
+    payload = normalize_gacha_config({**data, "updated_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+    DEFAULT_GACHA_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    tmp = DEFAULT_GACHA_CONFIG.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(DEFAULT_GACHA_CONFIG)
+    return payload
+
+
+def clear_saved_gacha_config() -> bool:
+    """Remove saved gacha config file from disk."""
+    DEFAULT_GACHA_CONFIG.unlink(missing_ok=True)
+    return True
 
 
 def get_cached_live_pickup_order() -> Dict[int, int]:

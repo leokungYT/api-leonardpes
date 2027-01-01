@@ -940,6 +940,57 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
         self.assertTrue((self.accounts_dir / "[0]-SKIP01.dat").is_file())
         self.assertTrue((self.accounts_dir / "[0]-SPIN02.dat").is_file())
 
+    def test_gacha_saved_config_lifecycle(self) -> None:
+        cfg_file = self.base / "gacha_config.json"
+        with patch.object(gacha_runner, "DEFAULT_GACHA_CONFIG", cfg_file):
+            client = TestClient(server.app)
+
+            r_empty = client.get("/api/gacha/config")
+            self.assertEqual(r_empty.status_code, 200)
+            self.assertEqual(r_empty.json(), {"saved": False, "config": None})
+
+            payload = {
+                "agent_id": 1483,
+                "agent_title": "World Classic All-Stars",
+                "source": "inbox",
+                "rounds": 3,
+                "count_per_round": 10,
+                "buy_type": "BUY_BY_COIN",
+                "min_coins": 500,
+                "max_accounts": 50,
+                "workers": 16,
+                "stop_on_hit": False,
+                "use_proxy": True,
+                "target_cards": [
+                    {"id": 88045755960768, "name": "Test Legend", "ovr": 102, "card_type": "BIG_TIME"},
+                ],
+            }
+            r_save = client.post("/api/gacha/config", json=payload)
+            self.assertEqual(r_save.status_code, 200)
+            saved_body = r_save.json()
+            self.assertTrue(saved_body["saved"])
+            self.assertEqual(saved_body["config"]["agent_id"], 1483)
+            self.assertEqual(saved_body["config"]["count_per_round"], 10)
+            self.assertEqual(saved_body["config"]["workers"], 16)
+            self.assertFalse(saved_body["config"]["stop_on_hit"])
+            self.assertEqual(len(saved_body["config"]["target_cards"]), 1)
+            self.assertTrue(cfg_file.is_file())
+
+            r_get = client.get("/api/gacha/config")
+            self.assertEqual(r_get.status_code, 200)
+            self.assertTrue(r_get.json()["saved"])
+            self.assertEqual(r_get.json()["config"]["agent_title"], "World Classic All-Stars")
+            self.assertEqual(r_get.json()["config"]["min_coins"], 500)
+
+            r_del = client.delete("/api/gacha/config")
+            self.assertEqual(r_del.status_code, 200)
+            self.assertEqual(r_del.json(), {"saved": False, "config": None})
+            self.assertFalse(cfg_file.is_file())
+
+            r_after = client.get("/api/gacha/config")
+            self.assertEqual(r_after.status_code, 200)
+            self.assertEqual(r_after.json(), {"saved": False, "config": None})
+
 
 if __name__ == "__main__":
     unittest.main()

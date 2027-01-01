@@ -44,7 +44,14 @@ from .flows.reroll_runner import (
     save_proxies_text,
 )
 from .models.dat_account import PesDatAccount, list_dat_accounts
-from .flows.gacha_runner import GachaManager, GachaRunConfig, fetch_live_agents_snapshot
+from .flows.gacha_runner import (
+    GachaManager,
+    GachaRunConfig,
+    clear_saved_gacha_config,
+    fetch_live_agents_snapshot,
+    load_saved_gacha_config,
+    save_gacha_config,
+)
 from .flows.team_checker import (
     TeamCheckManager,
     TeamScanConfig,
@@ -844,6 +851,39 @@ def gacha_agents(refresh: bool = False, use_proxy: bool = False, user_code: Opti
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+class GachaSavedConfigRequest(BaseModel):
+    agent_id: int = Field(default=0, ge=0)
+    agent_title: str = Field(default="")
+    source: str = Field(default="accounts")
+    rounds: int = Field(default=1, ge=0, le=50)
+    count_per_round: int = Field(default=1, ge=1, le=10)
+    buy_type: str = Field(default="BUY_BY_COIN")
+    min_coins: int = Field(default=100, ge=0, le=100000)
+    max_accounts: int = Field(default=0, ge=0, le=500000)
+    workers: int = Field(default=8, ge=1, le=512)
+    stop_on_hit: bool = Field(default=True)
+    use_proxy: bool = Field(default=True)
+    target_cards: List[dict] = Field(default_factory=list)
+
+
+@app.get("/api/gacha/config")
+def gacha_get_config():
+    cfg = load_saved_gacha_config()
+    return {"saved": cfg is not None, "config": cfg}
+
+
+@app.post("/api/gacha/config")
+def gacha_save_config(req: GachaSavedConfigRequest):
+    saved = save_gacha_config(req.model_dump())
+    return {"saved": True, "config": saved}
+
+
+@app.delete("/api/gacha/config")
+def gacha_delete_config():
+    clear_saved_gacha_config()
+    return {"saved": False, "config": None}
 
 
 @app.get("/api/gacha/state")

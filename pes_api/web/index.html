@@ -1348,7 +1348,10 @@
     <div class="card">
       <div class="card-title">
         <span>⚙️ ตั้งค่าการสุ่ม &amp; แหล่งไฟล์ .dat</span>
-        <span class="badge" id="gacha-progress-badge">0 / 0</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="badge" id="gacha-saved-badge">ยังไม่ได้บันทึก Config</span>
+          <span class="badge" id="gacha-progress-badge">0 / 0</span>
+        </div>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:12px;margin-bottom:10px">
         <div>
@@ -1411,6 +1414,8 @@
             <button class="btn btn-red" id="btn-gacha-stop" onclick="stopGacha()" disabled>⏹ หยุด</button>
             <button class="btn btn-blue" id="btn-gacha-hit-zip" onclick="downloadGachaHitZip()" disabled>📦 โหลด .dat ที่ได้แรร์ (0)</button>
             <button class="btn btn-blue" id="btn-gacha-to-cap" onclick="sendGachaToCapture('gacha_all')">📸 เอาตัวที่สุ่มไปแคปรูป</button>
+            <button class="btn btn-sm btn-blue" id="btn-gacha-save-cfg" onclick="saveGachaConfig(true)">💾 บันทึก Config</button>
+            <button class="btn btn-sm btn-red" id="btn-gacha-clear-cfg" onclick="clearGachaConfig()">🗑️ ล้าง Config</button>
           </div>
         </div>
       </div>
@@ -1738,8 +1743,7 @@ function switchMode(mode) {
     pollCaptureScanState();
   } else if (isGacha) {
     $('topbar-title').textContent = 'สุ่มกาชา (Gacha) · ดึงตู้ล่าสุดจากเซิร์ฟเวอร์และสุ่มอัตโนมัติ';
-    if (!gachaAgents.length) loadGachaAgents(false);
-    pollGachaState();
+    enterGachaMode();
   } else {
     $('topbar-title').textContent = isDaily
       ? 'จอติดตามสด · Login & คัด ID ที่เข้าไม่ได้ + รับรายวัน'
@@ -2722,6 +2726,7 @@ function removeTargetCard(pid) {
   renderTargetChips();
   if (activeMode === 'capture') loadCaptureList(1);
   else if (activeMode === 'team') matchCachedTeams();
+  else if (activeMode === 'gacha') scheduleSaveGachaConfig();
 }
 
 function clearTargetCards() {
@@ -2734,6 +2739,7 @@ function clearTargetCards() {
   $('btn-team-cap-zip').disabled = true;
   $('btn-team-cap-dir').disabled = true;
   if (activeMode === 'capture') loadCaptureList(1);
+  else if (activeMode === 'gacha') scheduleSaveGachaConfig();
   else pollTeamState();
 }
 
@@ -2847,6 +2853,8 @@ async function applyCardPicker() {
     await loadCaptureList(1);
   } else if (activeMode === 'team') {
     await matchCachedTeams();
+  } else if (activeMode === 'gacha') {
+    scheduleSaveGachaConfig();
   }
 }
 
@@ -2981,15 +2989,181 @@ async function downloadTeamHitZip() {
 }
 
 // === Live Gacha Box Spinner Logic ===
+const GACHA_CFG_STORAGE_KEY = 'pes_gacha_config_v1';
 let gachaAgents = [];
 let selectedAgentId = 0;
 let gachaUploadedItems = [];
 let gachaHitCodes = [];
+let gachaHasSavedConfig = false;
+let gachaConfigLoaded = false;
+let gachaSaveTimer = null;
+
+function collectGachaConfigPayload() {
+  const ag = gachaAgents.find(x => x.agent_id === selectedAgentId);
+  return {
+    agent_id: selectedAgentId || 0,
+    agent_title: ag ? (ag.title || '') : ($('gacha-selected-badge')?.dataset?.title || ''),
+    source: $('gacha-source')?.value || 'accounts',
+    rounds: Math.max(0, Math.min(50, parseInt($('gacha-rounds')?.value || '1', 10) || 0)),
+    count_per_round: Math.max(1, Math.min(10, parseInt($('gacha-per-round')?.value || '1', 10) || 1)),
+    buy_type: $('gacha-buy-type')?.value || 'BUY_BY_COIN',
+    min_coins: Math.max(0, parseInt($('gacha-min-coins')?.value || '100', 10) || 0),
+    max_accounts: Math.max(0, parseInt($('gacha-max-acc')?.value || '0', 10) || 0),
+    workers: Math.max(1, Math.min(512, parseInt($('gacha-workers')?.value || '8', 10) || 8)),
+    stop_on_hit: !!$('gacha-stop-hit')?.checked,
+    use_proxy: !!$('gacha-proxy')?.checked,
+    target_cards: Array.from(selectedTargetCards.values()),
+  };
+}
+
+function updateGachaSavedBadge(cfg, customText = '') {
+  const el = $('gacha-saved-badge');
+  if (!el) return;
+  if (customText) {
+    el.textContent = customText;
+    el.className = 'badge';
+    return;
+  }
+  if (!cfg) {
+    el.textContent = 'ยังไม่ได้บันทึก Config';
+    el.className = 'badge';
+    return;
+  }
+  const boxTxt = cfg.agent_id ? `ตู้ #${cfg.agent_id}` : 'ยังไม่เลือกตู้';
+  const buyTxt = cfg.buy_type === 'BUY_BY_GP' ? 'GP' : (cfg.buy_type === 'BUY_BY_TICKET' ? 'ตั๋ว/ฟรี' : 'Coin');
+  el.textContent = `💾 จำไว้: ${boxTxt} · x${cfg.count_per_round || 1} · ${buyTxt} · ${cfg.workers || 8}W`;
+  el.className = 'badge live';
+}
+
+function applyGachaConfigToForm(cfg) {
+  if (!cfg) return;
+  const src = (cfg.source === 'inbox' || cfg.source === 'accounts') ? cfg.source : 'accounts';
+  if ($('gacha-source')) $('gacha-source').value = src;
+  if ($('gacha-rounds')) $('gacha-rounds').value = String(cfg.rounds ?? 1);
+  if ($('gacha-per-round')) $('gacha-per-round').value = String(cfg.count_per_round ?? 1);
+  if ($('gacha-buy-type')) $('gacha-buy-type').value = cfg.buy_type || 'BUY_BY_COIN';
+  if ($('gacha-min-coins')) $('gacha-min-coins').value = String(cfg.min_coins ?? 100);
+  if ($('gacha-max-acc')) $('gacha-max-acc').value = String(cfg.max_accounts ?? 0);
+  if ($('gacha-workers')) $('gacha-workers').value = String(cfg.workers ?? 8);
+  if ($('gacha-stop-hit')) $('gacha-stop-hit').checked = cfg.stop_on_hit !== false;
+  if ($('gacha-proxy')) $('gacha-proxy').checked = cfg.use_proxy !== false;
+
+  selectedAgentId = parseInt(cfg.agent_id || '0', 10) || 0;
+  const badge = $('gacha-selected-badge');
+  if (badge) {
+    badge.dataset.title = cfg.agent_title || '';
+    badge.textContent = selectedAgentId
+      ? `เลือกตู้ #${selectedAgentId}${cfg.agent_title ? `: ${cfg.agent_title}` : ''}`
+      : 'ยังไม่เลือกตู้';
+  }
+  if (Array.isArray(cfg.target_cards) && cfg.target_cards.length && !selectedTargetCards.size) {
+    for (const c of cfg.target_cards) {
+      if (c && c.id) selectedTargetCards.set(c.id, c);
+    }
+    renderTargetChips();
+  }
+  gachaHasSavedConfig = true;
+  updateGachaSavedBadge(cfg);
+}
+
+async function loadSavedGachaConfig(force = false) {
+  if (gachaConfigLoaded && !force) return;
+  gachaConfigLoaded = true;
+  let cfg = null;
+  try {
+    const r = await fetch('/api/gacha/config');
+    if (r.ok) {
+      const d = await r.json();
+      if (d && d.saved && d.config) cfg = d.config;
+    }
+  } catch (e) {
+    // fallback to localStorage below
+  }
+  if (!cfg) {
+    try {
+      const raw = localStorage.getItem(GACHA_CFG_STORAGE_KEY);
+      if (raw) cfg = JSON.parse(raw);
+    } catch (e) {
+      cfg = null;
+    }
+  }
+  if (cfg) {
+    applyGachaConfigToForm(cfg);
+  } else {
+    gachaHasSavedConfig = false;
+    updateGachaSavedBadge(null);
+  }
+}
+
+async function saveGachaConfig(explicit = false) {
+  const payload = collectGachaConfigPayload();
+  try {
+    localStorage.setItem(GACHA_CFG_STORAGE_KEY, JSON.stringify(payload));
+  } catch (e) {}
+  try {
+    const r = await fetch('/api/gacha/config', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    if (r.ok) {
+      const d = await r.json();
+      gachaHasSavedConfig = true;
+      updateGachaSavedBadge(d.config || payload);
+      if (explicit && $('btn-gacha-save-cfg')) {
+        const btn = $('btn-gacha-save-cfg');
+        btn.textContent = '✅ บันทึกแล้ว';
+        setTimeout(() => { btn.textContent = '💾 บันทึก Config'; }, 1200);
+      }
+      return;
+    }
+  } catch (e) {}
+  gachaHasSavedConfig = true;
+  updateGachaSavedBadge(payload);
+}
+
+function scheduleSaveGachaConfig() {
+  if (gachaSaveTimer) clearTimeout(gachaSaveTimer);
+  gachaSaveTimer = setTimeout(() => { saveGachaConfig(false); }, 250);
+}
+
+async function clearGachaConfig() {
+  if (gachaSaveTimer) clearTimeout(gachaSaveTimer);
+  try { localStorage.removeItem(GACHA_CFG_STORAGE_KEY); } catch (e) {}
+  try { await fetch('/api/gacha/config', { method: 'DELETE' }); } catch (e) {}
+
+  gachaHasSavedConfig = false;
+  selectedAgentId = 0;
+  if ($('gacha-source')) $('gacha-source').value = 'accounts';
+  if ($('gacha-rounds')) $('gacha-rounds').value = '1';
+  if ($('gacha-per-round')) $('gacha-per-round').value = '1';
+  if ($('gacha-buy-type')) $('gacha-buy-type').value = 'BUY_BY_COIN';
+  if ($('gacha-min-coins')) $('gacha-min-coins').value = '100';
+  if ($('gacha-max-acc')) $('gacha-max-acc').value = '0';
+  if ($('gacha-workers')) $('gacha-workers').value = '8';
+  if ($('gacha-stop-hit')) $('gacha-stop-hit').checked = true;
+  if ($('gacha-proxy')) $('gacha-proxy').checked = true;
+  selectedTargetCards.clear();
+  renderTargetChips();
+  if ($('gacha-selected-badge')) {
+    $('gacha-selected-badge').dataset.title = '';
+    $('gacha-selected-badge').textContent = 'ยังไม่เลือกตู้';
+  }
+  renderGachaAgents();
+  updateGachaSavedBadge(null, '🗑️ ล้าง Config แล้ว');
+}
+
+async function enterGachaMode() {
+  await loadSavedGachaConfig();
+  if (!gachaAgents.length) await loadGachaAgents(false);
+  pollGachaState();
+}
 
 async function loadGachaAgents(force = false) {
   const btn = $('btn-gacha-refresh');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังดึงตู้...'; }
   try {
+    await loadSavedGachaConfig();
     const usePx = $('gacha-proxy')?.checked ? 'true' : 'false';
     const r = await fetch(`/api/gacha/agents?refresh=${force ? 'true' : 'false'}&use_proxy=${usePx}`);
     const d = await r.json();
@@ -2998,8 +3172,21 @@ async function loadGachaAgents(force = false) {
       return;
     }
     gachaAgents = d.agents || [];
-    if (!selectedAgentId && gachaAgents.length) {
-      const def = gachaAgents.find(a => (a.subcategory || '').toLowerCase().includes('epic')) || gachaAgents[0];
+    if (selectedAgentId) {
+      const savedAg = gachaAgents.find(a => a.agent_id === selectedAgentId);
+      if (savedAg) {
+        $('gacha-selected-badge').dataset.title = savedAg.title || '';
+        $('gacha-selected-badge').textContent = `เลือกตู้ #${savedAg.agent_id}: ${savedAg.title}`;
+        if (!gachaHasSavedConfig) applySelectedAgentDefaults(savedAg);
+      } else {
+        $('gacha-selected-badge').textContent = `⚠️ ตู้ที่จำไว้ (#${selectedAgentId}) ไม่อยู่ในเกมแล้ว — เลือกใหม่`;
+      }
+    } else if (gachaAgents.length) {
+      const hasPay = a => (a.prices || []).some(p => p.can_use_coin || p.can_use_gp);
+      const def =
+        gachaAgents.find(a => hasPay(a) && (a.subcategory || '').toLowerCase().includes('epic'))
+        || gachaAgents.find(hasPay)
+        || gachaAgents[0];
       selectedAgentId = def.agent_id;
       applySelectedAgentDefaults(def);
     }
@@ -3013,6 +3200,7 @@ async function loadGachaAgents(force = false) {
 
 function applySelectedAgentDefaults(ag) {
   if (!ag) return;
+  $('gacha-selected-badge').dataset.title = ag.title || '';
   $('gacha-selected-badge').textContent = `เลือกตู้ #${ag.agent_id}: ${ag.title}`;
   const prices = ag.prices || [];
   if (prices.length) {
@@ -3036,6 +3224,7 @@ function selectGachaAgent(aid) {
   const ag = gachaAgents.find(x => x.agent_id === aid);
   applySelectedAgentDefaults(ag);
   renderGachaAgents();
+  scheduleSaveGachaConfig();
 }
 
 function renderGachaAgents() {
@@ -3071,7 +3260,7 @@ function renderGachaAgents() {
 }
 
 function toggleGachaSource() {
-  // Handled cleanly in startGacha()
+  scheduleSaveGachaConfig();
 }
 
 function handleGachaDrop(ev) {
@@ -3110,6 +3299,7 @@ async function startGacha() {
     alert('กรุณาลากวางไฟล์ .dat ลงช่องด้านซ้ายก่อน');
     return;
   }
+  await saveGachaConfig(false);
   const r = await fetch('/api/gacha/start', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -3497,6 +3687,19 @@ async function downloadCaptureDatZip() {
   URL.revokeObjectURL(url);
 }
 
+function bindGachaConfigAutoSave() {
+  ['gacha-rounds', 'gacha-per-round', 'gacha-buy-type', 'gacha-min-coins', 'gacha-max-acc', 'gacha-workers', 'gacha-stop-hit', 'gacha-proxy'].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('change', scheduleSaveGachaConfig);
+    if (el.tagName === 'INPUT' && el.type === 'number') {
+      el.addEventListener('input', scheduleSaveGachaConfig);
+    }
+  });
+}
+
+bindGachaConfigAutoSave();
+loadSavedGachaConfig();
 pollState();
 setInterval(pollState, 900);
 </script>
