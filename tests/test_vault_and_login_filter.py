@@ -791,6 +791,28 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             self.assertEqual(scan_calls, [])
             self.assertEqual(tmgr.snapshot()["matched_count"], 2)  # GACHIT + OTHERID
 
+    def test_sync_player_index_supports_columnar_and_list_payloads(self) -> None:
+        columnar_payload = {
+            "e": ["Lionel Messi", "Pele"],
+            "n": [-1, -1, 0],
+            "i": [89138556575063, 88040387119495, 89136409091415],
+            "o": [107, 106, 106],
+        }
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = columnar_payload
+
+        with patch.object(player_db.requests, "get", return_value=resp):
+            res = player_db.sync_player_index_from_server(path=self.player_index)
+        self.assertEqual(res["total"], 3)
+        saved = json.loads(self.player_index.read_text(encoding="utf-8"))
+        self.assertEqual(saved["89138556575063"]["name"], "Lionel Messi")
+        self.assertEqual(saved["89138556575063"]["card_type"], "BIG_TIME")
+        self.assertEqual(saved["88040387119495"]["name"], "Pele")
+        self.assertEqual(saved["88040387119495"]["card_type"], "EPIC")
+        self.assertEqual(saved["89136409091415"]["name"], "Lionel Messi")
+        self.assertEqual(saved["89136409091415"]["ovr"], 106)
+
 
 if __name__ == "__main__":
     unittest.main()

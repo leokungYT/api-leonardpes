@@ -97,23 +97,65 @@ def sync_player_index_from_server(
     target = path if path is not None else DEFAULT_PLAYER_INDEX
     r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
     r.raise_for_status()
-    arr = r.json()
-    if not isinstance(arr, list):
-        raise ValueError("Unexpected player index payload")
+    payload = r.json()
 
     out: Dict[str, Dict[str, Any]] = {}
     counts: Dict[str, int] = {}
-    for row in arr:
-        pid = int(row.get("i") or 0)
-        if pid <= 0:
-            continue
-        ct = infer_card_type_from_id(pid)
-        counts[ct] = counts.get(ct, 0) + 1
-        out[str(pid)] = {
-            "name": str(row.get("e") or f"Player #{pid}"),
-            "ovr": int(row.get("o") or 0),
-            "card_type": ct,
-        }
+
+    if isinstance(payload, list):
+        for row in payload:
+            if not isinstance(row, dict):
+                continue
+            pid = int(row.get("i") or 0)
+            if pid <= 0:
+                continue
+            ct = infer_card_type_from_id(pid)
+            counts[ct] = counts.get(ct, 0) + 1
+            out[str(pid)] = {
+                "name": str(row.get("e") or f"Player #{pid}"),
+                "ovr": int(row.get("o") or 0),
+                "card_type": ct,
+            }
+    elif isinstance(payload, dict) and isinstance(payload.get("i"), list):
+        ids_arr = payload.get("i") or []
+        names_arr = payload.get("e") or []
+        ovrs_arr = payload.get("o") or []
+        name_idx_arr = payload.get("n")
+        seq = 0
+        n_names = len(names_arr)
+        for k, raw_pid in enumerate(ids_arr):
+            try:
+                pid = int(raw_pid or 0)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 0:
+                continue
+            name_val = ""
+            if isinstance(name_idx_arr, list) and k < len(name_idx_arr):
+                n_ref = int(name_idx_arr[k])
+                if n_ref < 0:
+                    if seq < n_names:
+                        name_val = str(names_arr[seq] or "")
+                    seq += 1
+                elif n_ref < n_names:
+                    name_val = str(names_arr[n_ref] or "")
+            elif k < n_names:
+                name_val = str(names_arr[k] or "")
+            ovr_val = 0
+            if isinstance(ovrs_arr, list) and k < len(ovrs_arr):
+                try:
+                    ovr_val = int(ovrs_arr[k] or 0)
+                except (TypeError, ValueError):
+                    ovr_val = 0
+            ct = infer_card_type_from_id(pid)
+            counts[ct] = counts.get(ct, 0) + 1
+            out[str(pid)] = {
+                "name": name_val or f"Player #{pid}",
+                "ovr": ovr_val,
+                "card_type": ct,
+            }
+    else:
+        raise ValueError("Unexpected player index payload")
 
     with _LOCK:
         target.parent.mkdir(parents=True, exist_ok=True)
