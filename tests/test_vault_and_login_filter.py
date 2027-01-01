@@ -850,6 +850,29 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             res_all = team_checker.list_player_catalog(sort_by="newest")
             self.assertEqual(res_all["items"][-1]["name"], "AI Dummy")
 
+    def test_gacha_start_accepts_500_workers(self) -> None:
+        acc, _ = _make_dat("W500", 301, coin=100)
+        acc.save(self.accounts_dir, "[100]-W500.dat")
+        client = TestClient(server.app)
+        with (
+            patch.object(ProtocolConfig, "load", return_value=MagicMock(is_ready=True)),
+            patch.object(server, "gacha_manager", GachaManager()),
+            patch.object(server.gacha_manager, "start") as mock_start,
+        ):
+            r = client.post("/api/gacha/start", json={
+                "agent_id": 9981,
+                "source": "accounts",
+                "rounds": 0,
+                "buy_type": "BUY_BY_TICKET",
+                "workers": 500,
+                "use_proxy": True,
+                "stop_on_hit": False,
+                "stop_player_ids": [1, 2, 3],
+            })
+            self.assertEqual(r.status_code, 200)
+            mock_start.assert_called_once()
+            self.assertEqual(mock_start.call_args[0][0].workers, 500)
+
 
 if __name__ == "__main__":
     unittest.main()

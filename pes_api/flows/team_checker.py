@@ -715,7 +715,7 @@ class TeamCheckManager:
         terms = [t.strip().lower() for t in cfg.query.split(",") if t.strip()]
         idx = 0
         idx_lock = threading.Lock()
-        w_count = max(1, min(64, cfg.workers))
+        w_count = max(1, min(256, cfg.workers))
 
         try:
             dat_files = iter_dat_files(DEFAULT_OUTPUT_DIR, recursive=True, sort=False)

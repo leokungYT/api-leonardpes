@@ -271,7 +271,7 @@ class GachaManager:
         idx = 0
         idx_lock = threading.Lock()
         proxy_sel = _ProxySelector(proxies, max_cap=6)
-        w_count = max(1, min(32, cfg.workers))
+        w_count = max(1, min(256, cfg.workers))
         max_attempts = proxy_sel.max_attempts
         hit_ct_set = {normalize_card_type(c) for c in (cfg.stop_card_types or ["BIG_TIME", "EPIC", "SHOW_TIME"]) if c}
         stop_pid_set = {int(x) for x in (cfg.stop_player_ids or []) if int(x) > 0}

@@ -1149,7 +1149,7 @@
         </div>
         <div class="ctrl-group">
           <label>Workers</label>
-          <input type="number" id="team-scan-workers" value="16" min="1" max="128" style="width:70px" />
+          <input type="number" id="team-scan-workers" value="16" min="1" max="512" style="width:70px" />
         </div>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
           <input type="checkbox" id="team-skip-empty" checked onchange="loadTeamAccounts(1)" /> ข้ามไอดีที่ไม่มีการ์ดตรง
@@ -1287,7 +1287,7 @@
       <div class="vault-toolbar" style="margin-bottom:10px">
         <div class="ctrl-group" id="cap-scan-workers-grp" style="display:none">
           <label>Workers</label>
-          <input type="number" id="cap-workers" value="16" min="1" max="128" style="width:65px" />
+          <input type="number" id="cap-workers" value="16" min="1" max="512" style="width:65px" />
         </div>
         <label id="cap-scan-proxy-lbl" style="display:none;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
           <input type="checkbox" id="cap-use-proxy" checked /> ใช้ Proxy
@@ -1394,7 +1394,7 @@
             </div>
             <div class="ctrl-group">
               <label>Workers</label>
-              <input type="number" id="gacha-workers" value="8" min="1" max="32" style="width:65px" />
+              <input type="number" id="gacha-workers" value="8" min="1" max="512" style="width:65px" />
             </div>
           </div>
           <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
@@ -1683,6 +1683,20 @@ function esc(str) {
 
 function escUri(str) {
   return encodeURIComponent(String(str ?? '')).replace(/'/g, '%27');
+}
+
+function apiErrMsg(d, fallback) {
+  if (!d || d.detail == null) return fallback || 'เกิดข้อผิดพลาด';
+  if (typeof d.detail === 'string') return d.detail;
+  if (Array.isArray(d.detail)) {
+    return d.detail.map(x => {
+      if (typeof x === 'string') return x;
+      const loc = Array.isArray(x.loc) ? x.loc.slice(1).join('.') : '';
+      return (loc ? `${loc}: ` : '') + (x.msg || JSON.stringify(x));
+    }).join('\n');
+  }
+  if (typeof d.detail === 'object') return d.detail.msg || JSON.stringify(d.detail);
+  return String(d.detail);
 }
 
 function switchMode(mode) {
@@ -1981,7 +1995,7 @@ async function startReroll() {
       let detail = `HTTP ${r.status}`;
       try {
         const err = await r.json();
-        detail = err.detail || detail;
+        detail = apiErrMsg(err, detail);
       } catch (_) {}
       alert(detail || 'เริ่มทำงานไม่สำเร็จ');
       if (String(detail).includes('Proxy')) openProxyModal();
@@ -2141,7 +2155,7 @@ async function handleVaultFiles(fileList, folderOnly = false) {
       body: JSON.stringify({ items: batch, target_bucket: targetBucket }),
     });
     const d = await r.json();
-    if (!r.ok) throw new Error(d.detail || 'นำเข้าไฟล์ไม่สำเร็จ');
+    if (!r.ok) throw new Error(apiErrMsg(d, 'นำเข้าไฟล์ไม่สำเร็จ'));
     totalImported += d.imported || 0;
     totalUpdated += d.updated || 0;
     totalInvalid += d.invalid || 0;
@@ -2211,7 +2225,7 @@ async function submitImportFolder() {
     }),
   });
   const d = await r.json();
-  if (!r.ok) { $('imp-status').textContent = d.detail || 'นำเข้าไม่สำเร็จ'; return; }
+  if (!r.ok) { $('imp-status').textContent = apiErrMsg(d, 'นำเข้าไม่สำเร็จ'); return; }
 
   $('imp-status').textContent = 'กำลังสแกนไฟล์ในโฟลเดอร์...';
   setVaultProgress(`กำลังนำเข้าจากโฟลเดอร์ ${folder}...`);
@@ -2242,7 +2256,7 @@ async function submitImportRawText() {
     body: JSON.stringify({ raw_text: raw, target_bucket: targetBucket }),
   });
   const d = await r.json();
-  if (!r.ok) { $('imp-status').textContent = d.detail || 'นำเข้าไม่สำเร็จ'; return; }
+  if (!r.ok) { $('imp-status').textContent = apiErrMsg(d, 'นำเข้าไม่สำเร็จ'); return; }
   $('imp-raw-text').value = '';
   $('imp-status').textContent = `นำเข้าจากข้อความแล้ว: เพิ่มใหม่ ${d.imported} · อัปเดต ${d.updated} · ไฟล์เสีย ${d.invalid}`;
   await loadVaultView();
@@ -2256,7 +2270,7 @@ async function pullFromAdb() {
     body: JSON.stringify({ target_bucket: targetBucket }),
   });
   const d = await r.json();
-  if (!r.ok) { alert(d.detail || 'ดึงไฟล์จาก MuMu ไม่สำเร็จ'); return; }
+  if (!r.ok) { alert(apiErrMsg(d, 'ดึงไฟล์จาก MuMu ไม่สำเร็จ')); return; }
   alert(`ดึงจาก MuMu เสร็จสิ้น: เพิ่มใหม่ ${d.imported} · อัปเดต ${d.updated}`);
   await loadVaultView();
 }
@@ -2556,7 +2570,7 @@ async function checkSingleTeam() {
     const d = await r.json();
     if (!r.ok) {
       $('team-one-status').textContent = 'ผิดพลาด';
-      $('team-one-summary').textContent = `❌ ${d.detail || 'เช็คไม่สำเร็จ'}`;
+      $('team-one-summary').textContent = `❌ ${apiErrMsg(d, 'เช็คไม่สำเร็จ')}`;
       $('team-one-cards').innerHTML = '<div style="color:var(--red);padding:12px">ไม่พบข้อมูลหรือ Login ไม่สำเร็จ</div>';
       return;
     }
@@ -2600,13 +2614,13 @@ async function startTeamScan() {
       target_ids: Array.from(selectedTargetCards.keys()),
       match_mode: $('team-match-mode')?.value || 'any',
       skip_empty: !!$('team-skip-empty')?.checked,
-      workers: parseInt($('team-scan-workers').value || '16', 10),
+      workers: Math.max(1, Math.min(512, parseInt($('team-scan-workers').value || '16', 10) || 16)),
       use_proxy: $('team-scan-proxy').checked,
     }),
   });
   if (!r.ok) {
     const d = await r.json().catch(() => ({}));
-    alert(d.detail || 'เริ่มสแกนไม่สำเร็จ');
+    alert(apiErrMsg(d, 'เริ่มสแกนไม่สำเร็จ'));
     return;
   }
   pollTeamState();
@@ -2755,7 +2769,7 @@ async function syncCardCatalog() {
     const r = await fetch('/api/team/sync-catalog', { method: 'POST' });
     const d = await r.json();
     if (!r.ok) {
-      alert(d.detail || 'ดึงข้อมูลจากเซิร์ฟเวอร์ไม่สำเร็จ');
+      alert(apiErrMsg(d, 'ดึงข้อมูลจากเซิร์ฟเวอร์ไม่สำเร็จ'));
     } else {
       await loadCardCatalog();
     }
@@ -2924,7 +2938,7 @@ async function captureTeamBatch(mode) {
     });
     if (!r.ok) {
       const err = await r.json().catch(() => ({}));
-      alert(err.detail || 'แคปรูปไม่สำเร็จ');
+      alert(apiErrMsg(err, 'แคปรูปไม่สำเร็จ'));
       return;
     }
     if (mode === 'folder') {
@@ -2980,7 +2994,7 @@ async function loadGachaAgents(force = false) {
     const r = await fetch(`/api/gacha/agents?refresh=${force ? 'true' : 'false'}&use_proxy=${usePx}`);
     const d = await r.json();
     if (!r.ok) {
-      $('gacha-agent-grid').innerHTML = `<div style="color:var(--red);padding:14px">❌ ${esc(d.detail || 'ดึงข้อมูลตู้ไม่สำเร็จ')}</div>`;
+      $('gacha-agent-grid').innerHTML = `<div style="color:var(--red);padding:14px">❌ ${esc(apiErrMsg(d, 'ดึงข้อมูลตู้ไม่สำเร็จ'))}</div>`;
       return;
     }
     gachaAgents = d.agents || [];
@@ -3106,8 +3120,8 @@ async function startGacha() {
       count_per_round: parseInt($('gacha-per-round').value || '1', 10),
       buy_type: $('gacha-buy-type').value,
       min_coins: parseInt($('gacha-min-coins').value || '0', 10),
-      max_accounts: parseInt($('gacha-max-acc').value || '0', 10),
-      workers: parseInt($('gacha-workers').value || '8', 10),
+      max_accounts: Math.max(0, parseInt($('gacha-max-acc').value || '0', 10) || 0),
+      workers: Math.max(1, Math.min(512, parseInt($('gacha-workers').value || '8', 10) || 8)),
       use_proxy: $('gacha-proxy').checked,
       stop_on_hit: $('gacha-stop-hit').checked,
       stop_card_types: ['BIG_TIME', 'EPIC', 'SHOW_TIME'],
@@ -3117,7 +3131,7 @@ async function startGacha() {
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    alert(d.detail || 'เริ่มสุ่มไม่สำเร็จ');
+    alert(apiErrMsg(d, 'เริ่มสุ่มไม่สำเร็จ'));
     return;
   }
   pollGachaState();
@@ -3262,13 +3276,13 @@ async function startCaptureRun() {
         match_mode: $('cap-match-mode')?.value || 'any',
         skip_empty: !!$('cap-skip-empty')?.checked,
         only_uncached: !!$('cap-only-uncached')?.checked,
-        workers: parseInt($('cap-workers')?.value || '16', 10),
+        workers: Math.max(1, Math.min(512, parseInt($('cap-workers')?.value || '16', 10) || 16)),
         use_proxy: !!$('cap-use-proxy')?.checked,
       }),
     });
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
-      alert(d.detail || 'เริ่มสแกนไม่สำเร็จ');
+      alert(apiErrMsg(d, 'เริ่มสแกนไม่สำเร็จ'));
       return;
     }
     capScanWasRunning = true;
@@ -3438,7 +3452,7 @@ async function runCaptureStudio(mode) {
     });
     if (!r.ok) {
       const err = await r.json().catch(() => ({}));
-      alert(err.detail || 'แคปรูปไม่สำเร็จ');
+      alert(apiErrMsg(err, 'แคปรูปไม่สำเร็จ'));
       $('cap-status').textContent = '❌ แคปรูปไม่สำเร็จ';
       return;
     }

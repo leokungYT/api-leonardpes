@@ -627,7 +627,7 @@ class TeamScanStartRequest(BaseModel):
     match_mode: str = Field(default="any")
     skip_empty: bool = Field(default=True)
     only_uncached: bool = Field(default=False)
-    workers: int = Field(default=16, ge=1, le=128)
+    workers: int = Field(default=16, ge=1, le=512)
     use_proxy: bool = Field(default=True)
     timeout_sec: int = Field(default=15, ge=5, le=60)
 
@@ -828,7 +828,7 @@ class GachaStartRequest(BaseModel):
     buy_type: str = Field(default="BUY_BY_COIN")
     min_coins: int = Field(default=0, ge=0)
     max_accounts: int = Field(default=0, ge=0, le=500000)
-    workers: int = Field(default=8, ge=1, le=32)
+    workers: int = Field(default=8, ge=1, le=512)
     use_proxy: bool = Field(default=True)
     stop_on_hit: bool = Field(default=True)
     stop_card_types: List[str] = Field(default_factory=lambda: ["BIG_TIME", "EPIC", "SHOW_TIME"])
