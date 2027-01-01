@@ -299,14 +299,22 @@ def match_cached_teams(
     min_stars: int = 0,
     min_coins: int = 0,
     skip_empty: bool = True,
+    user_codes: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Instantly match already-cached teams in ``team_cache.json`` without network calls."""
     with _TEAM_CACHE_LOCK:
         cache = _load_team_cache()
 
+    allowed_codes: Optional[set[str]] = None
+    if user_codes is not None:
+        allowed_codes = {str(c).strip().upper() for c in user_codes if str(c).strip()}
+
     terms = [t.strip().lower() for t in (query or "").split(",") if t.strip()]
     results: List[Dict[str, Any]] = []
     for code, entry in cache.items():
+        norm_code = str(entry.get("user_code") or code).strip().upper()
+        if allowed_codes is not None and norm_code not in allowed_codes and code.upper() not in allowed_codes:
+            continue
         coins = int(entry.get("coins") or 0)
         if min_coins > 0 and coins < min_coins:
             continue
@@ -342,6 +350,7 @@ def match_cached_teams(
     )
     return {
         "cached_total": len(cache),
+        "source_total": len(allowed_codes) if allowed_codes is not None else len(cache),
         "matched_total": len(results),
         "items": results[:300],
         "matched_codes": [r["user_code"] for r in results],
@@ -556,6 +565,7 @@ class TeamScanConfig:
     target_ids: List[int] = field(default_factory=list)
     match_mode: str = "any"  # "any" or "all"
     skip_empty: bool = True
+    only_uncached: bool = False
     workers: int = 16
     use_proxy: bool = True
     timeout_sec: int = 15
@@ -672,6 +682,10 @@ class TeamCheckManager:
 
             proxy_sel = _ProxySelector(proxies, max_cap=6)
             max_attempts = proxy_sel.max_attempts
+            cached_snapshot: Dict[str, Dict[str, Any]] = {}
+            if cfg.only_uncached:
+                with _TEAM_CACHE_LOCK:
+                    cached_snapshot = dict(_load_team_cache())
 
             def _worker(wid: int) -> None:
                 while not self._stop_event.is_set():
@@ -686,6 +700,36 @@ class TeamCheckManager:
                             self.scanned_count += 1
                             self.fail_count += 1
                         continue
+
+                    if cfg.only_uncached:
+                        cached_entry = cached_snapshot.get(acc.user_code.upper())
+                        if cached_entry and cached_entry.get("players"):
+                            players = cached_entry.get("players") or []
+                            is_hit, matched, hit_cnt = match_account_players(
+                                players,
+                                terms=terms,
+                                min_stars=cfg.min_stars,
+                                card_types=cfg.card_types,
+                                target_ids=cfg.target_ids,
+                                match_mode=cfg.match_mode,
+                            )
+                            should_record = is_hit or not cfg.skip_empty
+                            with self._lock:
+                                self.scanned_count += 1
+                                if is_hit:
+                                    self.matched_count += 1
+                                if should_record:
+                                    self.results.appendleft({
+                                        "user_code": cached_entry.get("user_code") or acc.user_code,
+                                        "coins": int(cached_entry.get("coins") or 0),
+                                        "gp": int(cached_entry.get("gp") or 0),
+                                        "total_players": int(cached_entry.get("total_players") or len(players)),
+                                        "matched_players": matched[:12],
+                                        "top_players": players[:10],
+                                        "hit_count": hit_cnt,
+                                        "ts": cached_entry.get("ts") or "",
+                                    })
+                            continue
 
                     ok = False
                     last_err = ""

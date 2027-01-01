@@ -626,6 +626,7 @@ class TeamScanStartRequest(BaseModel):
     target_ids: List[int] = Field(default_factory=list)
     match_mode: str = Field(default="any")
     skip_empty: bool = Field(default=True)
+    only_uncached: bool = Field(default=False)
     workers: int = Field(default=16, ge=1, le=128)
     use_proxy: bool = Field(default=True)
     timeout_sec: int = Field(default=15, ge=5, le=60)
@@ -639,6 +640,8 @@ class TeamMatchCachedRequest(BaseModel):
     min_stars: int = Field(default=0, ge=0, le=5)
     min_coins: int = Field(default=0, ge=0)
     skip_empty: bool = Field(default=True)
+    source: str = Field(default="cached")  # cached | gacha_all | gacha_hit
+    user_codes: Optional[List[str]] = Field(default=None)
 
 
 class TeamExportZipRequest(BaseModel):
@@ -660,6 +663,10 @@ def team_sync_catalog():
 
 @app.post("/api/team/match-cached")
 def team_match_cached(req: TeamMatchCachedRequest):
+    filter_codes = req.user_codes
+    if filter_codes is None and req.source in ("gacha_all", "gacha_hit"):
+        last_g = gacha_manager.get_last_codes()
+        filter_codes = last_g["hit_codes"] if req.source == "gacha_hit" else last_g["spun_codes"]
     return match_cached_teams(
         target_ids=req.target_ids,
         query=req.query,
@@ -668,6 +675,7 @@ def team_match_cached(req: TeamMatchCachedRequest):
         min_stars=req.min_stars,
         min_coins=req.min_coins,
         skip_empty=req.skip_empty,
+        user_codes=filter_codes,
     )
 
 
@@ -781,6 +789,7 @@ def team_start(req: TeamScanStartRequest):
             target_ids=req.target_ids,
             match_mode=req.match_mode,
             skip_empty=req.skip_empty,
+            only_uncached=req.only_uncached,
             workers=req.workers,
             use_proxy=req.use_proxy,
             timeout_sec=req.timeout_sec,
@@ -823,6 +832,7 @@ class GachaStartRequest(BaseModel):
     use_proxy: bool = Field(default=True)
     stop_on_hit: bool = Field(default=True)
     stop_card_types: List[str] = Field(default_factory=lambda: ["BIG_TIME", "EPIC", "SHOW_TIME"])
+    stop_player_ids: List[int] = Field(default_factory=list)
     uploaded_items: List[GachaUploadItem] = Field(default_factory=list)
 
 
@@ -841,6 +851,11 @@ def gacha_state():
     return gacha_manager.snapshot()
 
 
+@app.get("/api/gacha/last-codes")
+def gacha_last_codes():
+    return gacha_manager.get_last_codes()
+
+
 @app.post("/api/gacha/start")
 def gacha_start(req: GachaStartRequest):
     try:
@@ -856,6 +871,7 @@ def gacha_start(req: GachaStartRequest):
             use_proxy=req.use_proxy,
             stop_on_hit=req.stop_on_hit,
             stop_card_types=req.stop_card_types,
+            stop_player_ids=req.stop_player_ids,
             uploaded_items=[it.model_dump() for it in req.uploaded_items],
         )
         gacha_manager.start(cfg)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import random
 import threading
@@ -25,6 +26,7 @@ from .team_checker import _ProxySelector, _flush_team_cache, _save_team_entry, f
 _AGENTS_LOCK = threading.Lock()
 _AGENTS_CACHE: List[Dict[str, Any]] = []
 _AGENTS_UPDATED_AT: float = 0.0
+DEFAULT_GACHA_LAST_RUN = Path(__file__).resolve().parents[1] / "gacha_last_run.json"
 
 
 def fetch_live_agents_snapshot(
@@ -152,6 +154,8 @@ class GachaManager:
         self.fail_count: int = 0
 
         self.results: Deque[Dict[str, Any]] = deque(maxlen=200)
+        self.spun_codes: List[str] = []
+        self._spun_set: set[str] = set()
         self.hit_codes: List[str] = []
         self.hit_dat_bytes: Dict[str, bytes] = {}
         self.logs: Deque[str] = deque(maxlen=150)
@@ -199,6 +203,8 @@ class GachaManager:
             self.hit_count = 0
             self.fail_count = 0
             self.results.clear()
+            self.spun_codes.clear()
+            self._spun_set.clear()
             self.hit_codes.clear()
             self.hit_dat_bytes.clear()
             self.logs.clear()
@@ -250,6 +256,7 @@ class GachaManager:
         w_count = max(1, min(32, cfg.workers))
         max_attempts = proxy_sel.max_attempts
         hit_ct_set = {normalize_card_type(c) for c in (cfg.stop_card_types or ["BIG_TIME", "EPIC", "SHOW_TIME"]) if c}
+        stop_pid_set = {int(x) for x in (cfg.stop_player_ids or []) if int(x) > 0}
 
         try:
             items: List[Any] = list(uploaded_items) if uploaded_items is not None else []
@@ -336,16 +343,24 @@ class GachaManager:
                             _save_team_entry(res)
 
                             pulled = res["pulled_players"]
-                            hits = [p for p in pulled if normalize_card_type(p.get("type")) in hit_ct_set]
+                            if stop_pid_set:
+                                hits = [p for p in pulled if int(p.get("id") or 0) in stop_pid_set]
+                            else:
+                                hits = [p for p in pulled if normalize_card_type(p.get("type")) in hit_ct_set]
                             is_hit = bool(hits)
+                            uc_norm = str(res["user_code"] or "").strip().upper()
                             with self._lock:
                                 self.processed_count += 1
                                 self.spins_total += int(res.get("spins_done") or 0)
+                                if uc_norm and uc_norm not in self._spun_set:
+                                    self._spun_set.add(uc_norm)
+                                    self.spun_codes.append(uc_norm)
                                 if is_hit:
                                     self.hit_count += 1
-                                    self.hit_codes.append(res["user_code"])
+                                    if uc_norm and uc_norm not in self.hit_codes:
+                                        self.hit_codes.append(uc_norm)
                                     try:
-                                        self.hit_dat_bytes[res["user_code"]] = res["account"].to_dat_bytes()
+                                        self.hit_dat_bytes[uc_norm or res["user_code"]] = res["account"].to_dat_bytes()
                                     except Exception:
                                         pass
                                 self.results.appendleft({
@@ -393,11 +408,51 @@ class GachaManager:
                         f.result()
         finally:
             _flush_team_cache(force=True)
+            self._persist_last_run(cfg.agent_id)
             with self._lock:
                 self.scanning_files = False
                 self.running = False
                 self.paused = False
             self._log(f"สุ่มเสร็จสิ้น: {self.processed_count}/{self.total_accounts} ไอดี | ยิงไป {self.spins_total} รอบ | เจอแรร์ {self.hit_count}")
+
+    def _persist_last_run(self, agent_id: int = 0) -> None:
+        with self._lock:
+            payload = {
+                "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "agent_id": int(agent_id or (self.config.agent_id if self.config else 0)),
+                "spun_codes": list(self.spun_codes),
+                "hit_codes": list(self.hit_codes),
+            }
+        try:
+            DEFAULT_GACHA_LAST_RUN.parent.mkdir(parents=True, exist_ok=True)
+            tmp = DEFAULT_GACHA_LAST_RUN.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(DEFAULT_GACHA_LAST_RUN)
+        except Exception:
+            pass
+
+    def get_last_codes(self) -> Dict[str, Any]:
+        with self._lock:
+            if self.spun_codes or self.hit_codes:
+                return {
+                    "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "agent_id": int(self.config.agent_id if self.config else 0),
+                    "spun_codes": list(self.spun_codes),
+                    "hit_codes": list(self.hit_codes),
+                }
+        if DEFAULT_GACHA_LAST_RUN.is_file():
+            try:
+                raw = json.loads(DEFAULT_GACHA_LAST_RUN.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return {
+                        "ts": str(raw.get("ts") or ""),
+                        "agent_id": int(raw.get("agent_id") or 0),
+                        "spun_codes": [str(c).strip().upper() for c in (raw.get("spun_codes") or []) if str(c).strip()],
+                        "hit_codes": [str(c).strip().upper() for c in (raw.get("hit_codes") or []) if str(c).strip()],
+                    }
+            except Exception:
+                pass
+        return {"ts": "", "agent_id": 0, "spun_codes": [], "hit_codes": []}
 
     def export_hit_zip_bytes(self) -> bytes:
         buf = io.BytesIO()
@@ -422,6 +477,8 @@ class GachaManager:
                 "spins_total": self.spins_total,
                 "hit_count": self.hit_count,
                 "fail_count": self.fail_count,
+                "spun_count": len(self.spun_codes),
+                "spun_codes": list(self.spun_codes),
                 "hit_codes": list(self.hit_codes),
                 "results": list(self.results),
                 "logs": list(self.logs)[:60],

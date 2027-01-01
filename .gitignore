@@ -31,5 +31,6 @@ pes_api/card_img_cache/
 pes_api/team_cache.json
 pes_api/player_cache.json
 pes_api/player_index.json
+pes_api/gacha_last_run.json
 *.tmp
 exports/

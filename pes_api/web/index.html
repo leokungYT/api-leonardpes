@@ -1231,23 +1231,79 @@
         </div>
       </div>
 
-      <div class="vault-toolbar" style="margin-bottom:10px">
-        <input type="text" class="vault-input" id="cap-search" placeholder="ค้นหา user_code หรือชื่อนักเตะ (เว้นว่าง = ทั้งหมดที่ตรง Card Type)" style="flex:1;min-width:220px" onkeydown="if(event.key==='Enter')loadCaptureList(1)" />
+      <div class="target-box" style="margin-top:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-size:12px;color:var(--muted)">🎯 การ์ดเป้าหมาย / ตัว HIT (เหมือนเช็คทีม)</span>
+            <button type="button" class="btn btn-sm btn-blue" onclick="openCardPicker()">🎯 เลือกการ์ดจากรูป</button>
+            <button type="button" class="btn btn-sm" onclick="clearTargetCards()">✕ ล้างเป้า</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <select id="cap-match-mode" class="vault-input" style="font-size:11.5px;padding:4px 8px" onchange="syncMatchMode(this.value)">
+              <option value="any" selected>Match: พบตัวใดตัวหนึ่ง (ANY)</option>
+              <option value="all">Match: ต้องมีครบทุกตัวที่เลือก (ALL / หาคู่)</option>
+            </select>
+          </div>
+        </div>
+        <div id="cap-target-chips" class="target-chips">
+          <span style="font-size:11.5px;color:var(--muted)">ยังไม่ได้เลือกการ์ดเฉพาะเจาะจง — กด "🎯 เลือกการ์ดจากรูป" หรือใช้ Card Type ด้านบน</span>
+        </div>
+      </div>
+
+      <div class="vault-toolbar" style="margin-bottom:8px">
+        <div class="ctrl-group">
+          <label>แหล่งไอดี</label>
+          <select id="cap-source" onchange="onCaptureSourceChange()">
+            <option value="cached" selected>💾 คลังที่สแกน/สุ่มแล้วทั้งหมด (team_cache)</option>
+            <option value="gacha_all">🎰 ตัวที่สุ่มกาชาไปแล้ว (ทั้งหมด)</option>
+            <option value="gacha_hit">🎯 ตัวที่สุ่มกาชาไปแล้ว (เฉพาะ HIT)</option>
+            <option value="scan_accounts">📂 สแกนจาก accounts/ เพิ่มเติม (Multi-Worker)</option>
+          </select>
+        </div>
+        <input type="text" class="vault-input" id="cap-search" placeholder="ค้นหา user_code หรือชื่อนักเตะ (คั่นด้วย , เช่น Messi, Neymar)" style="flex:1;min-width:200px" onkeydown="if(event.key==='Enter')loadCaptureList(1)" />
+        <div class="ctrl-group">
+          <label>ขั้นต่ำดาว</label>
+          <select id="cap-min-stars" onchange="loadCaptureList(1)">
+            <option value="0" selected>ทั้งหมด</option>
+            <option value="3">3★+</option>
+            <option value="4">4★+</option>
+            <option value="5">5★</option>
+          </select>
+        </div>
         <div class="ctrl-group">
           <label>เหรียญขั้นต่ำ</label>
-          <input type="number" id="cap-min-coins" value="0" min="0" max="100000" style="width:80px" />
+          <input type="number" id="cap-min-coins" value="0" min="0" max="100000" style="width:75px" />
         </div>
         <div class="ctrl-group">
           <label>การ์ดสูงสุด/รูป</label>
-          <input type="number" id="cap-max-cards" value="8" min="1" max="16" style="width:70px" />
+          <input type="number" id="cap-max-cards" value="8" min="1" max="16" style="width:65px" />
         </div>
         <div class="ctrl-group">
           <label>คอลัมน์</label>
-          <input type="number" id="cap-cols" value="4" min="1" max="6" style="width:60px" />
+          <input type="number" id="cap-cols" value="4" min="1" max="6" style="width:55px" />
         </div>
+      </div>
+
+      <div class="vault-toolbar" style="margin-bottom:10px">
+        <div class="ctrl-group" id="cap-scan-workers-grp" style="display:none">
+          <label>Workers</label>
+          <input type="number" id="cap-workers" value="16" min="1" max="128" style="width:65px" />
+        </div>
+        <label id="cap-scan-proxy-lbl" style="display:none;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+          <input type="checkbox" id="cap-use-proxy" checked /> ใช้ Proxy
+        </label>
+        <label id="cap-scan-uncached-lbl" style="display:none;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+          <input type="checkbox" id="cap-only-uncached" checked /> ข้ามไอดีที่สแกนแล้ว
+        </label>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
           <input type="checkbox" id="cap-skip-empty" checked onchange="loadCaptureList(1)" /> ข้ามไอดีที่ไม่มีการ์ดตรง
         </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+          <input type="checkbox" id="cap-auto-save" /> เซฟ PNG ลง exports/team_cards/ ทันทีหลังเริ่ม
+        </label>
+        <button class="btn btn-green" id="btn-cap-start" onclick="startCaptureRun()">▶ เริ่ม</button>
+        <button class="btn btn-amber" id="btn-cap-pause" onclick="pauseTeamScan()" style="display:none" disabled>⏸ พัก</button>
+        <button class="btn btn-red" id="btn-cap-stop" onclick="stopTeamScan()" style="display:none" disabled>⏹ หยุด</button>
         <button class="btn" onclick="loadCaptureList(1)">🔄 โหลดรายการ</button>
       </div>
 
@@ -1354,7 +1410,21 @@
             <button class="btn btn-amber" id="btn-gacha-pause" onclick="pauseGacha()" disabled>⏸ พัก</button>
             <button class="btn btn-red" id="btn-gacha-stop" onclick="stopGacha()" disabled>⏹ หยุด</button>
             <button class="btn btn-blue" id="btn-gacha-hit-zip" onclick="downloadGachaHitZip()" disabled>📦 โหลด .dat ที่ได้แรร์ (0)</button>
+            <button class="btn btn-blue" id="btn-gacha-to-cap" onclick="sendGachaToCapture('gacha_all')">📸 เอาตัวที่สุ่มไปแคปรูป</button>
           </div>
+        </div>
+      </div>
+
+      <div class="target-box" style="margin-bottom:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <span style="font-size:12px;color:var(--muted)">🎯 การ์ดเป้าหมาย / ตัว HIT สำหรับหยุดสุ่ม (ว่าง = หยุดเมื่อได้ Big Time / Epic / Show Time)</span>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button type="button" class="btn btn-sm btn-blue" onclick="openCardPicker()">🎯 เลือกการ์ดจากรูป</button>
+            <button type="button" class="btn btn-sm" onclick="clearTargetCards()">✕ ล้างเป้า</button>
+          </div>
+        </div>
+        <div id="gacha-target-chips" class="target-chips">
+          <span style="font-size:11.5px;color:var(--muted)">ยังไม่ได้เลือกการ์ดเฉพาะเจาะจง — กด "🎯 เลือกการ์ดจากรูป" เพื่อกำหนดตัว HIT</span>
         </div>
       </div>
 
@@ -1643,7 +1713,10 @@ function switchMode(mode) {
   } else if (isCapture) {
     $('topbar-title').textContent = 'แคปรูป PNG / ZIP · สร้างรูปหน้าทีมพร้อมเหรียญทองและ GP';
     syncCapturePills();
+    renderTargetChips();
+    onCaptureSourceChange(false);
     loadCaptureList(1);
+    pollCaptureScanState();
   } else if (isGacha) {
     $('topbar-title').textContent = 'สุ่มกาชา (Gacha) · ดึงตู้ล่าสุดจากเซิร์ฟเวอร์และสุ่มอัตโนมัติ';
     if (!gachaAgents.length) loadGachaAgents(false);
@@ -1774,7 +1847,11 @@ async function pollState() {
     $('side-inbox-total').textContent = `${inboxTotal} ไฟล์`;
     $('nav-vault-badge').textContent = accTotal;
 
-    if (activeMode === 'vault' || activeMode === 'capture') return;
+    if (activeMode === 'vault') return;
+    if (activeMode === 'capture') {
+      await pollCaptureScanState();
+      return;
+    }
     if (activeMode === 'gacha') {
       await pollGachaState();
       return;
@@ -2599,23 +2676,33 @@ let showingCachedMatch = false;
 let lastMatchedCodes = [];
 
 function renderTargetChips() {
-  const wrap = $('team-target-chips');
-  if (!selectedTargetCards.size) {
-    wrap.innerHTML = '<span style="font-size:11.5px;color:var(--muted)">ยังไม่ได้เลือกการ์ดเฉพาะเจาะจง — กด "🎯 เลือกการ์ดจากรูป" หรือใช้ Card Type ด้านบน</span>';
-    return;
-  }
-  wrap.innerHTML = Array.from(selectedTargetCards.values()).map(c => `
-    <span class="t-chip" title="คลิกเพื่อเอา ${esc(c.name)} ออก" onclick="removeTargetCard(${c.id})">
-      <img src="${playerCardUrl(c.id)}" onerror="this.style.display='none'" />
-      <span><strong>${c.ovr || '?'}</strong> ${esc(c.name)} <small style="opacity:.75">(${esc(c.card_type)})</small> ✕</span>
-    </span>
-  `).join('');
+  const emptyHtml = '<span style="font-size:11.5px;color:var(--muted)">ยังไม่ได้เลือกการ์ดเฉพาะเจาะจง — กด "🎯 เลือกการ์ดจากรูป" หรือใช้ Card Type ด้านบน</span>';
+  const chipsHtml = selectedTargetCards.size
+    ? Array.from(selectedTargetCards.values()).map(c => `
+        <span class="t-chip" title="คลิกเพื่อเอา ${esc(c.name)} ออก" onclick="removeTargetCard(${c.id})">
+          <img src="${playerCardUrl(c.id)}" onerror="this.style.display='none'" />
+          <span><strong>${c.ovr || '?'}</strong> ${esc(c.name)} <small style="opacity:.75">(${esc(c.card_type)})</small> ✕</span>
+        </span>
+      `).join('')
+    : emptyHtml;
+  ['team-target-chips', 'cap-target-chips', 'gacha-target-chips'].forEach(id => {
+    const el = $(id);
+    if (el) el.innerHTML = chipsHtml;
+  });
+}
+
+function syncMatchMode(val) {
+  if ($('team-match-mode')) $('team-match-mode').value = val;
+  if ($('cap-match-mode')) $('cap-match-mode').value = val;
+  if (activeMode === 'capture') loadCaptureList(1);
+  else if (activeMode === 'team' && showingCachedMatch) matchCachedTeams();
 }
 
 function removeTargetCard(pid) {
   selectedTargetCards.delete(pid);
   renderTargetChips();
-  matchCachedTeams();
+  if (activeMode === 'capture') loadCaptureList(1);
+  else if (activeMode === 'team') matchCachedTeams();
 }
 
 function clearTargetCards() {
@@ -2627,7 +2714,8 @@ function clearTargetCards() {
   $('btn-team-zip').textContent = '📦 โหลด .dat ZIP (0)';
   $('btn-team-cap-zip').disabled = true;
   $('btn-team-cap-dir').disabled = true;
-  pollTeamState();
+  if (activeMode === 'capture') loadCaptureList(1);
+  else pollTeamState();
 }
 
 async function openCardPicker() {
@@ -2734,7 +2822,11 @@ async function applyCardPicker() {
   for (const [k, v] of pickerTempCards.entries()) selectedTargetCards.set(k, v);
   renderTargetChips();
   closeCardPicker();
-  await matchCachedTeams();
+  if (activeMode === 'capture') {
+    await loadCaptureList(1);
+  } else if (activeMode === 'team') {
+    await matchCachedTeams();
+  }
 }
 
 function renderScanMatchRows(rows) {
@@ -3012,6 +3104,7 @@ async function startGacha() {
       use_proxy: $('gacha-proxy').checked,
       stop_on_hit: $('gacha-stop-hit').checked,
       stop_card_types: ['BIG_TIME', 'EPIC', 'SHOW_TIME'],
+      stop_player_ids: Array.from(selectedTargetCards.keys()),
       uploaded_items: src === 'uploaded' ? gachaUploadedItems : [],
     }),
   });
@@ -3091,12 +3184,34 @@ async function downloadGachaHitZip() {
   window.location.href = '/api/gacha/export-hit-zip';
 }
 
+function sendGachaToCapture(srcMode = 'gacha_all') {
+  switchMode('capture');
+  if ($('cap-source')) $('cap-source').value = srcMode;
+  onCaptureSourceChange(false);
+  startCaptureRun();
+}
+
 // === Dedicated Capture PNG / ZIP Menu Logic ===
 let capCardTypes = new Set(['BIG_TIME', 'EPIC']);
 let capItemsAll = [];
 let capCodesAll = [];
 let capPage = 1;
 const CAP_PAGE_SIZE = 16;
+let capScanAutoSavePending = false;
+let capScanWasRunning = false;
+let capLastScanCount = -1;
+let capLastReloadAt = 0;
+
+function onCaptureSourceChange(reload = true) {
+  const src = $('cap-source')?.value || 'cached';
+  const isScan = src === 'scan_accounts';
+  $('cap-scan-workers-grp').style.display = isScan ? 'inline-flex' : 'none';
+  $('cap-scan-proxy-lbl').style.display = isScan ? 'inline-flex' : 'none';
+  $('cap-scan-uncached-lbl').style.display = isScan ? 'inline-flex' : 'none';
+  $('btn-cap-pause').style.display = isScan ? 'inline-flex' : 'none';
+  $('btn-cap-stop').style.display = isScan ? 'inline-flex' : 'none';
+  if (reload && !isScan) loadCaptureList(1);
+}
 
 function syncCapturePills() {
   document.querySelectorAll('#cap-ct-pills .ct-pill').forEach(el => {
@@ -3123,17 +3238,103 @@ function applyCapturePreset(preset) {
   loadCaptureList(1);
 }
 
-async function loadCaptureList(page = 1) {
+async function startCaptureRun() {
+  const src = $('cap-source')?.value || 'cached';
+  const autoSave = !!$('cap-auto-save')?.checked;
+  if (src === 'scan_accounts') {
+    capScanAutoSavePending = autoSave;
+    const r = await fetch('/api/team/start', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        query: ($('cap-search').value || '').trim(),
+        max_files: 0,
+        min_stars: parseInt($('cap-min-stars')?.value || '0', 10),
+        card_types: Array.from(capCardTypes),
+        target_ids: Array.from(selectedTargetCards.keys()),
+        match_mode: $('cap-match-mode')?.value || 'any',
+        skip_empty: !!$('cap-skip-empty')?.checked,
+        only_uncached: !!$('cap-only-uncached')?.checked,
+        workers: parseInt($('cap-workers')?.value || '16', 10),
+        use_proxy: !!$('cap-use-proxy')?.checked,
+      }),
+    });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      alert(d.detail || 'เริ่มสแกนไม่สำเร็จ');
+      return;
+    }
+    capScanWasRunning = true;
+    await pollCaptureScanState();
+    return;
+  }
+
+  await loadCaptureList(1);
+  if (autoSave && capCodesAll.length) {
+    await runCaptureStudio('folder');
+  }
+}
+
+let isCapScanPolling = false;
+async function pollCaptureScanState() {
+  if (isCapScanPolling) return;
+  isCapScanPolling = true;
+  try {
+    const r = await fetch('/api/team/state');
+    const d = await r.json();
+    const isScanSrc = ($('cap-source')?.value || 'cached') === 'scan_accounts';
+    if ($('btn-cap-start')) $('btn-cap-start').disabled = isScanSrc && !!d.running;
+    if ($('btn-cap-pause')) {
+      $('btn-cap-pause').disabled = !d.running;
+      $('btn-cap-pause').textContent = d.paused ? '▶ ทำต่อ' : '⏸ พัก';
+    }
+    if ($('btn-cap-stop')) $('btn-cap-stop').disabled = !d.running;
+
+    if (d.running) {
+      capScanWasRunning = true;
+      const sc = d.scanned_count || 0;
+      const tot = d.total_files || 0;
+      const pct = tot > 0 ? ((sc * 100) / tot).toFixed(1) : '0.0';
+      $('cap-status').textContent = d.scanning_files && tot === 0
+        ? '📂 กำลังนับไฟล์ .dat ใน accounts/...'
+        : `⚡ กำลังสแกน ${sc.toLocaleString()} / ${tot.toLocaleString()} ไฟล์ (${pct}%) · พบ ${(d.matched_count || 0).toLocaleString()} ไอดี`;
+      const nowMs = Date.now();
+      if (sc !== capLastScanCount && (nowMs - capLastReloadAt > 3000)) {
+        capLastScanCount = sc;
+        capLastReloadAt = nowMs;
+        await loadCaptureList(capPage, true);
+      }
+    } else if (capScanWasRunning) {
+      capScanWasRunning = false;
+      await loadCaptureList(1);
+      if (capScanAutoSavePending) {
+        capScanAutoSavePending = false;
+        if (capCodesAll.length) await runCaptureStudio('folder');
+      }
+    }
+  } catch (e) {
+    // ignore transient poll error
+  } finally {
+    isCapScanPolling = false;
+  }
+}
+
+async function loadCaptureList(page = 1, keepStatus = false) {
   capPage = Math.max(1, page);
-  $('cap-status').textContent = 'กำลังค้นหารายการที่ตรงเงื่อนไข...';
+  if (!keepStatus) $('cap-status').textContent = 'กำลังค้นหารายการที่ตรงเงื่อนไข...';
+  const src = $('cap-source')?.value || 'cached';
+  const apiSource = (src === 'gacha_all' || src === 'gacha_hit') ? src : 'cached';
   try {
     const r = await fetch('/api/team/match-cached', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
+        source: apiSource,
+        target_ids: Array.from(selectedTargetCards.keys()),
         query: ($('cap-search').value || '').trim(),
         card_types: Array.from(capCardTypes),
-        match_mode: 'any',
+        match_mode: $('cap-match-mode')?.value || 'any',
+        min_stars: parseInt($('cap-min-stars')?.value || '0', 10),
         min_coins: parseInt($('cap-min-coins').value || '0', 10),
         skip_empty: !!$('cap-skip-empty').checked,
       }),
@@ -3149,10 +3350,17 @@ async function loadCaptureList(page = 1) {
     $('btn-cap-dat-zip').disabled = !total;
     $('btn-cap-zip').textContent = `📸 แคปโหลดเป็น PNG ZIP (${total.toLocaleString()} รูป)`;
     $('btn-cap-dat-zip').textContent = `📦 โหลดไฟล์ .dat ZIP (${total.toLocaleString()} ไฟล์)`;
-    $('cap-status').textContent = `พร้อมแคป ${total.toLocaleString()} ไอดี (จากคลังที่สแกนแล้ว ${(d.cached_total || 0).toLocaleString()} ไอดี)`;
+    if (!keepStatus) {
+      const srcLbl = apiSource === 'gacha_hit'
+        ? `จากตัวสุ่มกาชา HIT (${(d.source_total || 0).toLocaleString()} ไอดี)`
+        : apiSource === 'gacha_all'
+          ? `จากตัวที่สุ่มกาชาไปแล้ว (${(d.source_total || 0).toLocaleString()} ไอดี)`
+          : `จากคลังที่สแกนแล้ว ${(d.cached_total || 0).toLocaleString()} ไอดี`;
+      $('cap-status').textContent = `พร้อมแคป ${total.toLocaleString()} ไอดี (${srcLbl})`;
+    }
     renderCaptureGallery();
   } catch (e) {
-    $('cap-status').textContent = `❌ โหลดรายการไม่สำเร็จ: ${e.message || e}`;
+    if (!keepStatus) $('cap-status').textContent = `❌ โหลดรายการไม่สำเร็จ: ${e.message || e}`;
   }
 }
 
@@ -3165,17 +3373,22 @@ function renderCaptureGallery() {
 
   const slice = capItemsAll.slice((capPage - 1) * CAP_PAGE_SIZE, capPage * CAP_PAGE_SIZE);
   if (!slice.length) {
-    $('cap-gallery').innerHTML = '<div style="color:var(--muted);padding:16px">ยังไม่มีไอดีที่ตรงเงื่อนไข (ลองไปสแกนข้อมูลในเมนู เช็คชื่อนักเตะ หรือปรับตัวกรองด้านบน)</div>';
+    const src = $('cap-source')?.value || 'cached';
+    const hint = (src === 'gacha_all' || src === 'gacha_hit')
+      ? 'ยังไม่มีตัวที่สุ่มกาชาตรงเงื่อนไข (ลองไปสุ่มในเมนู สุ่มกาชา หรือเปลี่ยนแหล่งเป็น คลังที่สแกนแล้ว / กด ▶ เริ่ม สแกนจาก accounts/)'
+      : 'ยังไม่มีไอดีที่ตรงเงื่อนไข (ลองเปลี่ยน Card Type / ตัว HIT หรือเลือก "สแกนจาก accounts/" แล้วกด ▶ เริ่ม)';
+    $('cap-gallery').innerHTML = `<div style="color:var(--muted);padding:16px">${hint}</div>`;
     return;
   }
   const ct = encodeURIComponent(Array.from(capCardTypes).join(','));
+  const tids = encodeURIComponent(Array.from(selectedTargetCards.keys()).join(','));
   const maxC = parseInt($('cap-max-cards').value || '8', 10);
   const cols = parseInt($('cap-cols').value || '4', 10);
   $('cap-gallery').innerHTML = slice.map(it => {
     const code = it.user_code;
     const coins = it.coins ?? 0;
     const fname = `C${coins}_${code}.png`;
-    const previewUrl = `/api/team/capture-one/${encodeURIComponent(code)}?card_types=${ct}&max_cards=${maxC}&cols=${cols}`;
+    const previewUrl = `/api/team/capture-one/${encodeURIComponent(code)}?card_types=${ct}&target_ids=${tids}&max_cards=${maxC}&cols=${cols}`;
     const dlUrl = `${previewUrl}&download=1`;
     return `
       <div class="cap-item">
@@ -3210,6 +3423,7 @@ async function runCaptureStudio(mode) {
       body: JSON.stringify({
         user_codes: capCodesAll,
         card_types: Array.from(capCardTypes),
+        target_ids: Array.from(selectedTargetCards.keys()),
         max_cards: parseInt($('cap-max-cards').value || '8', 10),
         cols: parseInt($('cap-cols').value || '4', 10),
         mode,

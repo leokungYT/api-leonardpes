@@ -541,6 +541,7 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             patch.object(team_checker, "_TEAM_DIRTY", False),
             patch.object(team_checker, "_TEAM_LAST_FLUSH", 0.0),
             patch.object(gacha_runner, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(gacha_runner, "DEFAULT_GACHA_LAST_RUN", self.base / "gacha_last_run.json"),
             patch.object(player_db, "DEFAULT_PLAYER_CACHE", self.player_cache),
             patch.object(player_db, "DEFAULT_PLAYER_INDEX", self.player_index),
             patch.object(player_db, "_MEM_CACHE", None),
@@ -702,6 +703,93 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
         self.assertFalse(gsnap["running"])
         self.assertEqual(gsnap["total_accounts"], 1)
         self.assertEqual(gacha_calls, ["TEAMOK"])
+
+    def test_gacha_last_codes_and_capture_match_source_filter(self) -> None:
+        acc_hit, _ = _make_dat("GACHIT", 201, coin=100)
+        acc_hit.save(self.accounts_dir, "[100]-GACHIT.dat")
+        acc_miss, _ = _make_dat("GACMISS", 202, coin=100)
+        acc_miss.save(self.accounts_dir, "[100]-GACMISS.dat")
+        acc_other, _ = _make_dat("OTHERID", 203, coin=0)
+        acc_other.save(self.accounts_dir, "[0]-OTHERID.dat")
+
+        # Seed OTHERID into team_cache (not spun in gacha)
+        team_checker._save_team_entry({
+            "user_code": "OTHERID",
+            "coins": 100,
+            "gp": 5000,
+            "total_players": 1,
+            "special_count": 1,
+            "players": [{"id": 777, "name": "Other Epic", "ovr": 100, "stars": 5, "type": "EPIC"}],
+        }, flush_now=True)
+
+        def fake_spin(_self, account: PesDatAccount, **_kwargs):
+            if account.user_code == "GACHIT":
+                pl = {"id": 888, "name": "Target Legend", "ovr": 103, "stars": 5, "type": "EPIC"}
+            else:
+                pl = {"id": 999, "name": "Normal Guy", "ovr": 75, "stars": 3, "type": "STANDARD"}
+            return {
+                "account": account,
+                "user_code": account.user_code,
+                "user_id": account.user_id,
+                "coins": 0,
+                "gp": 1000,
+                "spins_done": 1,
+                "stop_reason": "completed",
+                "pulled_players": [pl],
+                "total_players": 1,
+                "special_count": 1 if pl["type"] == "EPIC" else 0,
+                "players": [pl],
+            }
+
+        with (
+            patch.object(ProtocolConfig, "load", return_value=MagicMock(is_ready=True)),
+            patch.object(PesHttpClient, "use_myclub_agent_multi", fake_spin),
+            patch.object(server, "gacha_manager", GachaManager()),
+        ):
+            server.gacha_manager.start(GachaRunConfig(
+                agent_id=100,
+                source="accounts",
+                min_coins=50,
+                workers=2,
+                use_proxy=False,
+                stop_player_ids=[888],
+            ))
+            deadline = time.time() + 10
+            while server.gacha_manager.running and time.time() < deadline:
+                time.sleep(0.05)
+
+            last = server.gacha_manager.get_last_codes()
+            self.assertEqual(set(last["spun_codes"]), {"GACHIT", "GACMISS"})
+            self.assertEqual(last["hit_codes"], ["GACHIT"])
+
+            client = TestClient(server.app)
+            # Match only gacha_hit + target_ids=[888] -> must return GACHIT only (not OTHERID)
+            r_hit = client.post("/api/team/match-cached", json={
+                "source": "gacha_hit",
+                "target_ids": [888],
+                "match_mode": "any",
+                "skip_empty": True,
+            })
+            self.assertEqual(r_hit.status_code, 200)
+            d_hit = r_hit.json()
+            self.assertEqual(d_hit["matched_codes"], ["GACHIT"])
+
+            # Check only_uncached skips network calls for already-cached IDs
+            scan_calls = []
+
+            def fake_team(_self, account: PesDatAccount):
+                scan_calls.append(account.user_code)
+                raise AssertionError("Should not call network for already-cached IDs")
+
+            tmgr = TeamCheckManager()
+            with patch.object(PesHttpClient, "get_team_players", fake_team):
+                tmgr.start(TeamScanConfig(card_types=["EPIC"], only_uncached=True, workers=2, use_proxy=False))
+                deadline = time.time() + 10
+                while tmgr.running and time.time() < deadline:
+                    time.sleep(0.05)
+
+            self.assertEqual(scan_calls, [])
+            self.assertEqual(tmgr.snapshot()["matched_count"], 2)  # GACHIT + OTHERID
 
 
 if __name__ == "__main__":
