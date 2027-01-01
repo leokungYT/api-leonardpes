@@ -29,6 +29,24 @@ _AGENTS_UPDATED_AT: float = 0.0
 DEFAULT_GACHA_LAST_RUN = Path(__file__).resolve().parents[1] / "gacha_last_run.json"
 
 
+def get_cached_live_pickup_order() -> Dict[int, int]:
+    """Return ``{player_id: order_idx}`` from already-fetched live Konami agents (no network)."""
+    with _AGENTS_LOCK:
+        agents = list(_AGENTS_CACHE)
+    out: Dict[int, int] = {}
+    idx = 0
+    for ag in agents:
+        for pk in ag.get("pickups") or []:
+            try:
+                pid = int(pk.get("id") or 0)
+            except (TypeError, ValueError):
+                pid = 0
+            if pid > 0 and pid not in out:
+                out[pid] = idx
+                idx += 1
+    return out
+
+
 def fetch_live_agents_snapshot(
     user_code: Optional[str] = None,
     use_proxy: bool = False,

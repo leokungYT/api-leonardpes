@@ -1527,6 +1527,11 @@
           <option value="LEGENDARY">Legendary</option>
           <option value="">ทั้งหมด (รวม Standard)</option>
         </select>
+        <select id="cp-sort" class="vault-input" onchange="loadCardCatalog()">
+          <option value="newest" selected>🆕 ความใหม่ของตู้ (ล่าสุด)</option>
+          <option value="owned">🎒 ที่มีในคลัง + OVR สูงสุด</option>
+          <option value="ovr">⭐ OVR สูงสุด</option>
+        </select>
         <button class="btn btn-sm btn-blue" id="btn-sync-catalog" onclick="syncCardCatalog()">🌐 ดึงจากเซิร์ฟเวอร์ล่าสุด</button>
       </div>
       <div id="cp-grid" class="cp-grid">
@@ -2763,13 +2768,14 @@ async function syncCardCatalog() {
 
 async function loadCardCatalog() {
   const ct = $('cp-type').value;
+  const sortBy = $('cp-sort')?.value || 'newest';
   const q = ($('cp-search')?.value || '').trim();
   const incStd = ct === '' ? 'true' : 'false';
   if (!catalogCards.length) {
     $('cp-grid').innerHTML = '<div style="color:var(--muted);padding:16px">กำลังโหลดรายการการ์ด...</div>';
   }
   try {
-    const r = await fetch(`/api/team/catalog?card_types=${encodeURIComponent(ct)}&search=${encodeURIComponent(q)}&include_standard=${incStd}`);
+    const r = await fetch(`/api/team/catalog?card_types=${encodeURIComponent(ct)}&search=${encodeURIComponent(q)}&include_standard=${incStd}&sort_by=${encodeURIComponent(sortBy)}`);
     const d = await r.json();
     catalogCards = d.items || [];
     window._catalogTotal = d.total || catalogCards.length;
@@ -2795,10 +2801,11 @@ function renderCardPicker() {
   }
   $('cp-grid').innerHTML = filtered.slice(0, 300).map(c => {
     const on = pickerTempCards.has(c.id);
+    const badgeTxt = c.owned_count ? `มี ${c.owned_count}` : (c.is_live ? '🔥 ตู้สด' : '');
     return `
       <div class="cp-card ${on ? 'sel' : ''}" onclick="togglePickerCard(${c.id})">
         <span class="cp-ovr">${c.ovr || '-'}</span>
-        ${c.owned_count ? `<span class="cp-owned">มี ${c.owned_count}</span>` : ''}
+        ${badgeTxt ? `<span class="cp-owned">${badgeTxt}</span>` : ''}
         <img src="${playerCardUrl(c.id)}" loading="lazy" onerror="this.style.opacity='0.25'" />
         <div class="cp-name" title="${esc(c.name)}">${esc(c.name)}</div>
         <div class="cp-type">${esc(c.card_type)}</div>

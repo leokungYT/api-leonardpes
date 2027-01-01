@@ -813,6 +813,43 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
         self.assertEqual(saved["89136409091415"]["name"], "Lionel Messi")
         self.assertEqual(saved["89136409091415"]["ovr"], 106)
 
+    def test_catalog_sort_by_newest_pack_series(self) -> None:
+        # Older Big Time (0x51110...) vs newest Epic (0x50143...) vs AI dummy Big Time (0x51fb1...)
+        old_bt = 0x511100001000
+        new_epic = 0x501430001001
+        dummy_bt = 0x51FB1000E213
+        self.player_index.write_text(
+            json.dumps({
+                str(old_bt): {"name": "Old Zico", "ovr": 102, "card_type": "BIG_TIME"},
+                str(new_epic): {"name": "Wayne Rooney", "ovr": 105, "card_type": "EPIC"},
+                str(dummy_bt): {"name": "AI Dummy", "ovr": 94, "card_type": "BIG_TIME"},
+            }),
+            encoding="utf-8",
+        )
+        # Seed Old Zico as owned in team_cache so old "owned" sort would put it first,
+        # while "newest" sort must put Wayne Rooney / newest pack ahead of dummy and older packs.
+        team_checker._save_team_entry({
+            "user_code": "OWN1",
+            "coins": 100,
+            "gp": 1000,
+            "total_players": 1,
+            "special_count": 1,
+            "players": [{"id": old_bt, "name": "Old Zico", "ovr": 102, "type": "BIG_TIME"}],
+        }, flush_now=True)
+
+        # Put new_epic in a newer series vs an older epic
+        old_epic = 0x501100001002
+        idx = json.loads(self.player_index.read_text(encoding="utf-8"))
+        idx[str(old_epic)] = {"name": "Old Epic", "ovr": 106, "card_type": "EPIC"}
+        self.player_index.write_text(json.dumps(idx), encoding="utf-8")
+
+        with patch.object(player_db, "_INDEX_CACHE", None):
+            res_new = team_checker.list_player_catalog(card_types="EPIC", sort_by="newest")
+            self.assertEqual([it["name"] for it in res_new["items"]], ["Wayne Rooney", "Old Epic"])
+
+            res_all = team_checker.list_player_catalog(sort_by="newest")
+            self.assertEqual(res_all["items"][-1]["name"], "AI Dummy")
+
 
 if __name__ == "__main__":
     unittest.main()

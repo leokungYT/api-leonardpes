@@ -228,16 +228,30 @@ def match_account_players(
     return bool(matched), matched, len(matched)
 
 
+def _extract_pack_series(pid: int) -> Tuple[int, bool]:
+    """Return ``(series_id, is_ai_dummy)`` extracted from Konami's 64-bit player ID."""
+    val = int(pid or 0)
+    if val < 10_000_000:
+        return (0, False)
+    ser = (val >> 28) & 0xFFF
+    is_dummy = (val >> 40) == 0x51 and ser >= 0xF00
+    return (ser, is_dummy)
+
+
 def list_player_catalog(
     card_types: str = "",
     search: str = "",
     include_standard: bool = False,
+    sort_by: str = "newest",
 ) -> Dict[str, Any]:
     """List known players from ``player_index.json`` + ``player_cache.json`` + ownership counts from ``team_cache.json``."""
+    from .gacha_runner import get_cached_live_pickup_order
+
     pc = _get_mem_cache()
     idx_cache = _get_index_cache()
     with _TEAM_CACHE_LOCK:
         tc = _load_team_cache()
+    live_order = get_cached_live_pickup_order()
 
     owned_counts: Counter = Counter()
     for entry in tc.values():
@@ -258,6 +272,7 @@ def list_player_catalog(
     priority = {"BIG_TIME": 7, "EPIC": 6, "SHOW_TIME": 5, "LEGENDARY": 4, "HIGHLIGHT": 3, "TRENDING": 2, "FEATURED": 1, "STANDARD": 0}
 
     items: List[Dict[str, Any]] = []
+    sers_by_ct: Dict[str, set[int]] = {}
     for k, info in merged.items():
         try:
             pid = int(k)
@@ -274,15 +289,59 @@ def list_player_catalog(
             continue
         idx_ovr = int((idx_cache.get(k) or {}).get("ovr") or 0)
         ovr = idx_ovr or int(info.get("ovr") or 0)
+        ser, is_dummy = _extract_pack_series(pid)
+        if not is_dummy:
+            sers_by_ct.setdefault(ct, set()).add(ser)
         items.append({
             "id": pid,
             "name": name,
             "ovr": ovr,
             "card_type": ct,
             "owned_count": int(owned_counts.get(pid, 0)),
+            "_ser": ser,
+            "_dummy": is_dummy,
+            "is_live": pid in live_order,
         })
 
-    items.sort(key=lambda x: (x["owned_count"] > 0, priority.get(x["card_type"], 0), x["ovr"], x["owned_count"]), reverse=True)
+    ser_rank: Dict[str, Dict[int, int]] = {
+        ct: {s: idx for idx, s in enumerate(sorted(sers, reverse=True))}
+        for ct, sers in sers_by_ct.items()
+    }
+    mode = (sort_by or "newest").strip().lower()
+    if mode == "owned":
+        items.sort(
+            key=lambda x: (x["owned_count"] > 0, priority.get(x["card_type"], 0), x["ovr"], x["owned_count"]),
+            reverse=True,
+        )
+    elif mode == "ovr":
+        items.sort(
+            key=lambda x: (
+                not x["_dummy"],
+                x["ovr"],
+                priority.get(x["card_type"], 0),
+                -ser_rank.get(x["card_type"], {}).get(x["_ser"], 99999),
+            ),
+            reverse=True,
+        )
+    else:
+        # "newest": live Konami boxes first -> newest pack series rank per card_type -> rarity -> OVR
+        items.sort(
+            key=lambda x: (
+                0 if x["is_live"] else 1,
+                live_order.get(x["id"], 999999),
+                1 if x["_dummy"] else 0,
+                1 if x["card_type"] in ("LEGENDARY", "STANDARD") else 0,
+                ser_rank.get(x["card_type"], {}).get(x["_ser"], 99999),
+                -priority.get(x["card_type"], 0),
+                -x["ovr"],
+                -x["owned_count"],
+            )
+        )
+
+    for it in items:
+        it.pop("_ser", None)
+        it.pop("_dummy", None)
+
     return {
         "total": len(items),
         "server_synced": bool(idx_cache),

@@ -649,8 +649,8 @@ class TeamExportZipRequest(BaseModel):
 
 
 @app.get("/api/team/catalog")
-def team_catalog(card_types: str = "", search: str = "", include_standard: bool = False):
-    return list_player_catalog(card_types=card_types, search=search, include_standard=include_standard)
+def team_catalog(card_types: str = "", search: str = "", include_standard: bool = False, sort_by: str = "newest"):
+    return list_player_catalog(card_types=card_types, search=search, include_standard=include_standard, sort_by=sort_by)
 
 
 @app.post("/api/team/sync-catalog")
