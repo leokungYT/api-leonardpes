@@ -169,6 +169,7 @@ class GachaManager:
         self.processed_count: int = 0
         self.spins_total: int = 0
         self.hit_count: int = 0
+        self.skip_count: int = 0
         self.fail_count: int = 0
 
         self.results: Deque[Dict[str, Any]] = deque(maxlen=200)
@@ -219,6 +220,7 @@ class GachaManager:
             self.processed_count = 0
             self.spins_total = 0
             self.hit_count = 0
+            self.skip_count = 0
             self.fail_count = 0
             self.results.clear()
             self.spun_codes.clear()
@@ -351,15 +353,18 @@ class GachaManager:
                                 stop_card_types=list(hit_ct_set) if cfg.stop_on_hit else None,
                                 stop_player_ids=cfg.stop_player_ids if cfg.stop_on_hit else None,
                             )
-                            # Persist updated coins/auth_code if backed by a file on disk
+                            # Persist updated coins/auth_code back to the account's folder (not file path)
                             if isinstance(it, Path) and it.is_file():
                                 try:
-                                    res["account"].save(it)
+                                    saved_path = Path(res["account"].save(it.parent))
+                                    if saved_path.resolve() != it.resolve() and it.is_file():
+                                        it.unlink(missing_ok=True)
                                     invalidate_vault_cache()
                                 except Exception:
                                     pass
                             _save_team_entry(res)
 
+                            spins_done_here = int(res.get("spins_done") or 0)
                             pulled = res["pulled_players"]
                             if stop_pid_set:
                                 hits = [p for p in pulled if int(p.get("id") or 0) in stop_pid_set]
@@ -369,30 +374,36 @@ class GachaManager:
                             uc_norm = str(res["user_code"] or "").strip().upper()
                             with self._lock:
                                 self.processed_count += 1
-                                self.spins_total += int(res.get("spins_done") or 0)
-                                if uc_norm and uc_norm not in self._spun_set:
-                                    self._spun_set.add(uc_norm)
-                                    self.spun_codes.append(uc_norm)
-                                if is_hit:
-                                    self.hit_count += 1
-                                    if uc_norm and uc_norm not in self.hit_codes:
-                                        self.hit_codes.append(uc_norm)
-                                    try:
-                                        self.hit_dat_bytes[uc_norm or res["user_code"]] = res["account"].to_dat_bytes()
-                                    except Exception:
-                                        pass
-                                self.results.appendleft({
-                                    "user_code": res["user_code"],
-                                    "coins": res["coins"],
-                                    "gp": res["gp"],
-                                    "spins_done": res["spins_done"],
-                                    "stop_reason": res["stop_reason"],
-                                    "is_hit": is_hit,
-                                    "pulled_players": pulled[:12],
-                                    "ts": time.strftime("%H:%M:%S"),
-                                })
-                            top_txt = ", ".join(f"{p['name']}({p['ovr']})" for p in (hits or pulled)[:4])
-                            self._log(f"[W{wid + 1}] {res['user_code']} x{res['spins_done']} ({res['coins']}C): {top_txt}")
+                                self.spins_total += spins_done_here
+                                if spins_done_here == 0:
+                                    self.skip_count += 1
+                                else:
+                                    if uc_norm and uc_norm not in self._spun_set:
+                                        self._spun_set.add(uc_norm)
+                                        self.spun_codes.append(uc_norm)
+                                    if is_hit:
+                                        self.hit_count += 1
+                                        if uc_norm and uc_norm not in self.hit_codes:
+                                            self.hit_codes.append(uc_norm)
+                                        try:
+                                            self.hit_dat_bytes[uc_norm or res["user_code"]] = res["account"].to_dat_bytes()
+                                        except Exception:
+                                            pass
+                                    self.results.appendleft({
+                                        "user_code": res["user_code"],
+                                        "coins": res["coins"],
+                                        "gp": res["gp"],
+                                        "spins_done": spins_done_here,
+                                        "stop_reason": res["stop_reason"],
+                                        "is_hit": is_hit,
+                                        "pulled_players": pulled[:12],
+                                        "ts": time.strftime("%H:%M:%S"),
+                                    })
+                            if spins_done_here > 0:
+                                top_txt = ", ".join(f"{p['name']}({p['ovr']})" for p in (hits or pulled)[:4])
+                                self._log(f"[W{wid + 1}] {res['user_code']} x{spins_done_here} ({res['coins']}C): {top_txt}")
+                            else:
+                                self._log(f"[W{wid + 1}] {res['user_code']}: ข้าม ({res.get('stop_reason') or 'ไม่มีเหรียญ/สิทธิ์'})")
                             ok = True
                             break
                         except PesApiError as exc:
@@ -431,7 +442,7 @@ class GachaManager:
                 self.scanning_files = False
                 self.running = False
                 self.paused = False
-            self._log(f"สุ่มเสร็จสิ้น: {self.processed_count}/{self.total_accounts} ไอดี | ยิงไป {self.spins_total} รอบ | เจอแรร์ {self.hit_count}")
+            self._log(f"สุ่มเสร็จสิ้น: {self.processed_count}/{self.total_accounts} ไอดี | ยิงไป {self.spins_total} รอบ | เจอแรร์ {self.hit_count} | ข้าม(หมดสิทธิ์/เหรียญ) {self.skip_count}")
 
     def _persist_last_run(self, agent_id: int = 0) -> None:
         with self._lock:
@@ -494,6 +505,7 @@ class GachaManager:
                 "processed_count": self.processed_count,
                 "spins_total": self.spins_total,
                 "hit_count": self.hit_count,
+                "skip_count": self.skip_count,
                 "fail_count": self.fail_count,
                 "spun_count": len(self.spun_codes),
                 "spun_codes": list(self.spun_codes),

@@ -1032,6 +1032,23 @@ class PesHttpClient:
         pulled_raw: List[Dict[str, Any]] = []
         spins_done = 0
         stop_reason = "completed"
+        insufficient_or_limit = {
+            "ERR_INSUFFICIENT_COIN",
+            "ERR_INSUFFICIENT_GP",
+            "ERR_NOT_ENOUGH_TICKET",
+            "ERR_LIMIT_OVER",
+            "ERR_PURCHASE_LIMIT",
+            "ERR_NO_TICKET",
+            "ERR_OUT_OF_STOCK",
+            "ERR_AGENT_LIMIT",
+        }
+
+        if buy_type == "BUY_BY_COIN" and coins <= 0:
+            stop_reason = "ERR_INSUFFICIENT_COIN"
+            max_loops = 0
+        elif buy_type == "BUY_BY_GP" and gp <= 0:
+            stop_reason = "ERR_INSUFFICIENT_GP"
+            max_loops = 0
 
         for _ in range(max_loops):
             rqid += 1
@@ -1056,7 +1073,7 @@ class PesHttpClient:
             )
             rc = str(res.get("result") or "UNKNOWN")
             if rc != "NOERR":
-                if spins_done == 0:
+                if spins_done == 0 and rc not in insufficient_or_limit:
                     raise PesApiError("CMD_USE_MYCLUB_AGENT", rc)
                 stop_reason = rc
                 break

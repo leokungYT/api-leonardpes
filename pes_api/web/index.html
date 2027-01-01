@@ -3172,7 +3172,7 @@ async function pollGachaState() {
     $('gacha-progress-badge').textContent = d.scanning_files && tot === 0
       ? 'กำลังนับไฟล์...'
       : `${proc.toLocaleString()} / ${tot.toLocaleString()} ไอดี`;
-    $('gacha-stats').textContent = `${d.running ? (d.paused ? '⏸ พักชั่วคราว' : (d.scanning_files && tot === 0 ? '📂 กำลังนับไฟล์...' : '🎰 กำลังสุ่มกาชา')) : 'พร้อมสุ่ม'} · สุ่มแล้ว ${proc.toLocaleString()}/${tot.toLocaleString()} ไอดี · ยิงไป ${(d.spins_total || 0).toLocaleString()} รอบ · ได้ตัวแรร์ ${(d.hit_count || 0).toLocaleString()} ไอดี · พลาด ${(d.fail_count || 0).toLocaleString()} · เวลา ${fmtTime(d.elapsed_sec || 0)}`;
+    $('gacha-stats').textContent = `${d.running ? (d.paused ? '⏸ พักชั่วคราว' : (d.scanning_files && tot === 0 ? '📂 กำลังนับไฟล์...' : '🎰 กำลังสุ่มกาชา')) : 'พร้อมสุ่ม'} · สุ่มแล้ว ${proc.toLocaleString()}/${tot.toLocaleString()} ไอดี · ยิงไป ${(d.spins_total || 0).toLocaleString()} รอบ · ได้ตัวแรร์ ${(d.hit_count || 0).toLocaleString()} ไอดี · ข้าม(หมดสิทธิ์/เหรียญ) ${(d.skip_count || 0).toLocaleString()} · พลาด ${(d.fail_count || 0).toLocaleString()} · เวลา ${fmtTime(d.elapsed_sec || 0)}`;
 
     gachaHitCodes = d.hit_codes || [];
     $('btn-gacha-hit-zip').disabled = !gachaHitCodes.length;

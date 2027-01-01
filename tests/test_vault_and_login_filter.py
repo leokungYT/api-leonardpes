@@ -873,6 +873,73 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             mock_start.assert_called_once()
             self.assertEqual(mock_start.call_args[0][0].workers, 500)
 
+    def test_gacha_insufficient_coin_skips_cleanly_and_saves_updated_dat(self) -> None:
+        acc_skip, _ = _make_dat("SKIP01", 401, auth_code="old-auth", coin=100)
+        old_path = Path(acc_skip.save(self.accounts_dir, "[100]-SKIP01.dat"))
+        acc_spin, _ = _make_dat("SPIN02", 402, auth_code="old-auth2", coin=100)
+        old_spin_path = Path(acc_spin.save(self.accounts_dir, "[100]-SPIN02.dat"))
+
+        client = PesHttpClient()
+
+        def fake_post(_path: str, payload: dict) -> dict:
+            if payload["msgid"] == "CMD_LOGIN":
+                uid = payload["user_id"]
+                return {
+                    "result": "NOERR",
+                    "session_id": f"s-{uid}",
+                    "auth_code": f"new-auth-{uid}",
+                    "entry_info": {
+                        "coin_info": {"coin": 0 if uid == 401 else 100},
+                        "gp": 5000,
+                        "gameplayer_list": [],
+                        "squad_list": [],
+                    },
+                }
+            if payload["msgid"] == "CMD_GET_MAINMENU_INFO":
+                uid = payload["user_id"]
+                return {
+                    "result": "NOERR",
+                    "coin_info": {"coin": 0 if uid == 401 else 100},
+                    "gp": 5000,
+                }
+            if payload["msgid"] == "CMD_USE_MYCLUB_AGENT":
+                if payload["user_id"] == 401:
+                    return {"result": "ERR_INSUFFICIENT_COIN"}
+                return {
+                    "result": "NOERR",
+                    "coin_info": {"coin": 0},
+                    "gp": 5000,
+                    "gameplayer_list": [{"gameplayer": {"gameplayer_id": {"id": 89138556575063, "serial": 1}, "default_rarity": 4}}],
+                }
+            raise AssertionError(f"Unexpected call: {payload['msgid']}")
+
+        with patch.object(client, "_post_gate", side_effect=fake_post):
+            res_skip = client.use_myclub_agent_multi(acc_skip, agent_id=9981, rounds=1, buy_type="BUY_BY_TICKET")
+        self.assertEqual(res_skip["spins_done"], 0)
+        self.assertEqual(res_skip["stop_reason"], "ERR_INSUFFICIENT_COIN")
+        self.assertEqual(res_skip["account"].auth_code, "new-auth-401")
+
+        # Run full GachaManager and verify stale [100] files are replaced cleanly by [0] files and skip_count == 1
+        gmgr = GachaManager()
+        with (
+            patch.object(ProtocolConfig, "load", return_value=MagicMock(is_ready=True)),
+            patch.object(PesHttpClient, "_post_gate", side_effect=fake_post),
+        ):
+            gmgr.start(GachaRunConfig(agent_id=9981, source="accounts", rounds=1, buy_type="BUY_BY_TICKET", workers=2, use_proxy=False))
+            deadline = time.time() + 10
+            while gmgr.running and time.time() < deadline:
+                time.sleep(0.05)
+
+        snap = gmgr.snapshot()
+        self.assertEqual(snap["fail_count"], 0)
+        self.assertEqual(snap["skip_count"], 1)
+        self.assertEqual(snap["spins_total"], 1)
+        self.assertEqual(snap["spun_codes"], ["SPIN02"])
+        self.assertFalse(old_path.exists())
+        self.assertFalse(old_spin_path.exists())
+        self.assertTrue((self.accounts_dir / "[0]-SKIP01.dat").is_file())
+        self.assertTrue((self.accounts_dir / "[0]-SPIN02.dat").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
