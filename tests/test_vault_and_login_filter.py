@@ -1135,6 +1135,27 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
         custom_dir.mkdir(parents=True, exist_ok=True)
         acc_cust, _ = _make_dat("CUSTID9", 902, coin=300)
         acc_cust.save(custom_dir, "[300]-CUSTID9.dat")
+        # Also test bot-decorated filenames like [320]-Pele+ASCV610367086.dat and ASCV610367087+[200].dat
+        acc_bot1, _ = _make_dat("ASCV610367086", 903, coin=320)
+        acc_bot1.save(custom_dir, "[320]-Pele+ASCV610367086.dat")
+        acc_bot2, _ = _make_dat("ASCV610367087", 904, coin=200)
+        acc_bot2.save(custom_dir, "ASCV610367087+[200].dat")
+        team_checker._save_team_entry({
+            "user_code": "ASCV610367086",
+            "coins": 320,
+            "gp": 1000,
+            "total_players": 1,
+            "special_count": 1,
+            "players": [{"id": 88040387119495, "name": "Pele", "ovr": 106, "stars": 5, "type": "EPIC"}],
+        }, flush_now=True)
+        team_checker._save_team_entry({
+            "user_code": "ASCV610367087",
+            "coins": 200,
+            "gp": 1000,
+            "total_players": 1,
+            "special_count": 1,
+            "players": [{"id": 89138556575063, "name": "Lionel Messi", "ovr": 107, "stars": 5, "type": "BIG_TIME"}],
+        }, flush_now=True)
 
         team_checker._save_team_entry({
             "user_code": "MAINID1",
@@ -1163,7 +1184,7 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             patch.object(PesHttpClient, "get_team_players", fake_team),
         ):
             tmgr.start(TeamScanConfig(
-                card_types=["EPIC"],
+                card_types=["BIG_TIME", "EPIC"],
                 source="folder_custom",
                 folder_path=str(custom_dir),
                 only_uncached=True,
@@ -1174,11 +1195,12 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             while tmgr.running and time.time() < deadline:
                 time.sleep(0.05)
 
-        self.assertEqual(tmgr.snapshot()["total_files"], 1)
-        self.assertEqual(tmgr.snapshot()["matched_count"], 1)
+        self.assertEqual(tmgr.snapshot()["total_files"], 3)
+        self.assertEqual(tmgr.snapshot()["matched_count"], 3)
+        self.assertEqual(set(tmgr.snapshot()["matched_codes"]), {"CUSTID9", "ASCV610367086", "ASCV610367087"})
 
         client = TestClient(server.app)
-        # Match cached filtered to folder_custom -> returns only CUSTID9 (not MAINID1)
+        # Match cached filtered to folder_custom -> returns CUSTID9 + ASCV610367086 + ASCV610367087 (not MAINID1)
         r_m = client.post("/api/team/match-cached", json={
             "source": "folder_custom",
             "folder_path": str(custom_dir),
@@ -1187,8 +1209,9 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
         })
         self.assertEqual(r_m.status_code, 200)
         dm = r_m.json()
-        self.assertEqual(dm["matched_codes"], ["CUSTID9"])
-        self.assertEqual(dm["folder_files_total"], 1)
+        self.assertEqual(set(dm["matched_codes"]), {"CUSTID9", "ASCV610367086", "ASCV610367087"})
+        self.assertEqual(dm["folder_files_total"], 3)
+        self.assertEqual(dm["cached_in_source"], 3)
 
         # Export .dat ZIP directly from custom folder
         r_zip = client.post("/api/team/export-hit-zip", json={

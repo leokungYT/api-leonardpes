@@ -3609,6 +3609,8 @@ let capScanAutoSavePending = false;
 let capScanWasRunning = false;
 let capLastScanCount = -1;
 let capLastReloadAt = 0;
+let capLoadSeq = 0;
+let capLastGalleryKey = '';
 
 function isCaptureFolderSource(src) {
   return String(src || '').startsWith('folder_') || src === 'scan_accounts';
@@ -3707,6 +3709,18 @@ async function startCaptureRun() {
   }
 }
 
+function syncCaptureButtonsFromCounts(total) {
+  $('nav-capture-badge').textContent = total.toLocaleString();
+  $('cap-total-badge').textContent = `${total.toLocaleString()} ไอดี`;
+  $('btn-cap-zip').disabled = !total;
+  $('btn-cap-folder').disabled = !total;
+  $('btn-cap-dat-zip').disabled = !total;
+  if ($('btn-cap-bundle-zip')) $('btn-cap-bundle-zip').disabled = !total;
+  $('btn-cap-zip').textContent = `📸 แคปโหลดเป็น PNG ZIP (${total.toLocaleString()} รูป)`;
+  $('btn-cap-dat-zip').textContent = `📦 โหลดไฟล์ .dat ZIP (${total.toLocaleString()} ไฟล์)`;
+  if ($('btn-cap-bundle-zip')) $('btn-cap-bundle-zip').textContent = `📦+🖼️ โหลด .dat + รูป แยกโฟลเดอร์ต่อ ID (${total.toLocaleString()} ไอดี)`;
+}
+
 let isCapScanPolling = false;
 async function pollCaptureScanState() {
   if (isCapScanPolling) return;
@@ -3728,17 +3742,24 @@ async function pollCaptureScanState() {
       const tot = d.total_files || 0;
       const pct = tot > 0 ? ((sc * 100) / tot).toFixed(1) : '0.0';
       $('cap-status').textContent = d.scanning_files && tot === 0
-        ? '📂 กำลังนับไฟล์ .dat ใน accounts/...'
+        ? '📂 กำลังนับไฟล์ .dat ในโฟลเดอร์...'
         : `⚡ กำลังสแกน ${sc.toLocaleString()} / ${tot.toLocaleString()} ไฟล์ (${pct}%) · พบ ${(d.matched_count || 0).toLocaleString()} ไอดี`;
+      if ((d.results || []).length > 0 && capItemsAll.length === 0) {
+        capItemsAll = d.results;
+        capCodesAll = (d.matched_codes && d.matched_codes.length) ? d.matched_codes : d.results.map(x => x.user_code).filter(Boolean);
+        syncCaptureButtonsFromCounts(capCodesAll.length);
+        renderCaptureGallery();
+      }
       const nowMs = Date.now();
-      if (sc !== capLastScanCount && (nowMs - capLastReloadAt > 3000)) {
+      const needInitialHitRefresh = (d.matched_count || 0) > 0 && capItemsAll.length === 0 && (nowMs - capLastReloadAt > 1200);
+      if (needInitialHitRefresh || (sc > 0 && sc !== capLastScanCount && (nowMs - capLastReloadAt > 4000))) {
         capLastScanCount = sc;
         capLastReloadAt = nowMs;
-        await loadCaptureList(capPage, true);
+        await loadCaptureList(capPage, true, d);
       }
     } else if (capScanWasRunning) {
       capScanWasRunning = false;
-      await loadCaptureList(1);
+      await loadCaptureList(1, false, d);
       if (capScanAutoSavePending) {
         capScanAutoSavePending = false;
         if (capCodesAll.length) await runCaptureStudio('folder');
@@ -3751,17 +3772,18 @@ async function pollCaptureScanState() {
   }
 }
 
-async function loadCaptureList(page = 1, keepStatus = false) {
+async function loadCaptureList(page = 1, keepStatus = false, scanSnap = null) {
   capPage = Math.max(1, page);
+  const mySeq = ++capLoadSeq;
   const { src, folderPath } = getCaptureFolderParams();
   if (src === 'folder_custom' && !folderPath) {
     capItemsAll = [];
     capCodesAll = [];
-    if (!keepStatus) $('cap-status').textContent = '📂 กรุณาระบุ Path โฟลเดอร์หรือกด "📂 เลือก" แล้วกด ▶ เริ่ม / 🔄 โหลดรายการ';
+    if (!keepStatus && !capScanWasRunning) $('cap-status').textContent = '📂 กรุณาระบุ Path โฟลเดอร์หรือกด "📂 เลือก" แล้วกด ▶ เริ่ม / 🔄 โหลดรายการ';
     renderCaptureGallery();
     return;
   }
-  if (!keepStatus) $('cap-status').textContent = 'กำลังค้นหารายการที่ตรงเงื่อนไข...';
+  if (!keepStatus && !capScanWasRunning) $('cap-status').textContent = 'กำลังค้นหารายการที่ตรงเงื่อนไข...';
   const apiSource = (src === 'gacha_all' || src === 'gacha_hit' || isCaptureFolderSource(src)) ? src : 'cached';
   try {
     const r = await fetch('/api/team/match-cached', {
@@ -3779,36 +3801,36 @@ async function loadCaptureList(page = 1, keepStatus = false) {
         skip_empty: !!$('cap-skip-empty').checked,
       }),
     });
+    if (mySeq !== capLoadSeq) return;
     const d = await r.json();
     if (!r.ok) {
-      if (!keepStatus) $('cap-status').textContent = `❌ ${apiErrMsg(d, 'โหลดรายการไม่สำเร็จ')}`;
+      if (!keepStatus && !capScanWasRunning) $('cap-status').textContent = `❌ ${apiErrMsg(d, 'โหลดรายการไม่สำเร็จ')}`;
       return;
     }
     capItemsAll = d.items || [];
     capCodesAll = d.matched_codes || [];
-    const total = d.matched_total || capCodesAll.length;
-    $('nav-capture-badge').textContent = total.toLocaleString();
-    $('cap-total-badge').textContent = `${total.toLocaleString()} ไอดี`;
-    $('btn-cap-zip').disabled = !total;
-    $('btn-cap-folder').disabled = !total;
-    $('btn-cap-dat-zip').disabled = !total;
-    if ($('btn-cap-bundle-zip')) $('btn-cap-bundle-zip').disabled = !total;
-    $('btn-cap-zip').textContent = `📸 แคปโหลดเป็น PNG ZIP (${total.toLocaleString()} รูป)`;
-    $('btn-cap-dat-zip').textContent = `📦 โหลดไฟล์ .dat ZIP (${total.toLocaleString()} ไฟล์)`;
-    if ($('btn-cap-bundle-zip')) $('btn-cap-bundle-zip').textContent = `📦+🖼️ โหลด .dat + รูป แยกโฟลเดอร์ต่อ ID (${total.toLocaleString()} ไอดี)`;
-    if (!keepStatus) {
+    if (!capItemsAll.length && scanSnap && Array.isArray(scanSnap.results) && scanSnap.results.length) {
+      capItemsAll = scanSnap.results;
+      capCodesAll = (scanSnap.matched_codes && scanSnap.matched_codes.length)
+        ? scanSnap.matched_codes
+        : scanSnap.results.map(x => x.user_code).filter(Boolean);
+    }
+    const total = Math.max(d.matched_total || 0, capCodesAll.length);
+    syncCaptureButtonsFromCounts(total);
+    if (!keepStatus && !capScanWasRunning) {
+      const inCache = d.cached_in_source ?? d.source_total ?? 0;
       const srcLbl = apiSource === 'gacha_hit'
         ? `จากตัวสุ่มกาชา HIT (${(d.source_total || 0).toLocaleString()} ไอดี)`
         : apiSource === 'gacha_all'
           ? `จากตัวที่สุ่มกาชาไปแล้ว (${(d.source_total || 0).toLocaleString()} ไอดี)`
           : d.folder_dir
-            ? `จากโฟลเดอร์ ${d.folder_dir} (${(d.folder_files_total || 0).toLocaleString()} ไฟล์ · แคปแล้ว ${(d.source_total || 0).toLocaleString()} ไอดี)`
+            ? `จากโฟลเดอร์ ${d.folder_dir} (${(d.folder_files_total || 0).toLocaleString()} ไฟล์ · ในแคช ${inCache.toLocaleString()} ไอดี)`
             : `จากคลังที่สแกนแล้ว ${(d.cached_total || 0).toLocaleString()} ไอดี`;
       $('cap-status').textContent = `พร้อมแคป ${total.toLocaleString()} ไอดี (${srcLbl})`;
     }
     renderCaptureGallery();
   } catch (e) {
-    if (!keepStatus) $('cap-status').textContent = `❌ โหลดรายการไม่สำเร็จ: ${e.message || e}`;
+    if (mySeq === capLoadSeq && !keepStatus && !capScanWasRunning) $('cap-status').textContent = `❌ โหลดรายการไม่สำเร็จ: ${e.message || e}`;
   }
 }
 
@@ -3821,6 +3843,7 @@ function renderCaptureGallery() {
 
   const slice = capItemsAll.slice((capPage - 1) * CAP_PAGE_SIZE, capPage * CAP_PAGE_SIZE);
   if (!slice.length) {
+    capLastGalleryKey = '';
     const src = $('cap-source')?.value || 'cached';
     const hint = (src === 'gacha_all' || src === 'gacha_hit')
       ? 'ยังไม่มีตัวที่สุ่มกาชาตรงเงื่อนไข (ลองไปสุ่มในเมนู สุ่มกาชา หรือเปลี่ยนแหล่งเป็น คลังที่สแกนแล้ว / กด ▶ เริ่ม สแกนจาก accounts/)'
@@ -3833,6 +3856,14 @@ function renderCaptureGallery() {
   const maxC = parseInt($('cap-max-cards').value || '8', 10);
   const cols = parseInt($('cap-cols').value || '4', 10);
   const { src: curCapSrc, folderPath: curCapPath } = getCaptureFolderParams();
+  const galleryKey = [
+    ct, tids, maxC, cols, curCapSrc, curCapPath, capPage,
+    slice.map(it => `${it.user_code}:${it.coins ?? 0}`).join(','),
+  ].join('|');
+  if (galleryKey === capLastGalleryKey && $('cap-gallery').querySelector('.cap-item')) {
+    return;
+  }
+  capLastGalleryKey = galleryKey;
   const srcQs = isCaptureFolderSource(curCapSrc)
     ? `&source=${encodeURIComponent(curCapSrc)}&folder_path=${encodeURIComponent(curCapPath)}`
     : '';
@@ -3845,7 +3876,7 @@ function renderCaptureGallery() {
     return `
       <div class="cap-item">
         <a href="${dlUrl}" target="_blank" title="คลิกเพื่อโหลด ${esc(fname)}">
-          <img src="${previewUrl}" loading="lazy" alt="${esc(fname)}" />
+          <img src="${previewUrl}" alt="${esc(fname)}" onerror="this.style.opacity='0.35';this.title='โหลดรูปไม่สำเร็จ: ' + this.src" />
         </a>
         <div class="cap-foot">
           <span>${esc(fname)}</span>

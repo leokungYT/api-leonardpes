@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import random
+import re
 import threading
 import time
 import zipfile
@@ -368,7 +369,8 @@ def match_cached_teams(
 ) -> Dict[str, Any]:
     """Instantly match already-cached teams in ``team_cache.json`` without network calls."""
     with _TEAM_CACHE_LOCK:
-        cache = _load_team_cache()
+        cache_items = list(_load_team_cache().items())
+        cache_len = len(cache_items)
 
     allowed_codes: Optional[set[str]] = None
     if user_codes is not None:
@@ -376,10 +378,12 @@ def match_cached_teams(
 
     terms = [t.strip().lower() for t in (query or "").split(",") if t.strip()]
     results: List[Dict[str, Any]] = []
-    for code, entry in cache.items():
+    cached_in_source = 0
+    for code, entry in cache_items:
         norm_code = str(entry.get("user_code") or code).strip().upper()
         if allowed_codes is not None and norm_code not in allowed_codes and code.upper() not in allowed_codes:
             continue
+        cached_in_source += 1
         coins = int(entry.get("coins") or 0)
         if min_coins > 0 and coins < min_coins:
             continue
@@ -414,8 +418,9 @@ def match_cached_teams(
         reverse=True,
     )
     return {
-        "cached_total": len(cache),
-        "source_total": len(allowed_codes) if allowed_codes is not None else len(cache),
+        "cached_total": cache_len,
+        "cached_in_source": cached_in_source,
+        "source_total": len(allowed_codes) if allowed_codes is not None else cache_len,
         "matched_total": len(results),
         "items": results[:300],
         "matched_codes": [r["user_code"] for r in results],
@@ -454,20 +459,57 @@ def resolve_team_source_dir(source: str = "accounts", folder_path: str = "") -> 
     raise ValueError(f"ไม่พบโฟลเดอร์ต้นทาง: {source}")
 
 
+_BRACKET_TAG_RE = re.compile(r"\[[^\]]*\]")
+_PES_USER_CODE_RE = re.compile(r"[A-Z]{2,6}\d{6,14}")
+_FOLDER_CODES_LOCK = threading.Lock()
+_FOLDER_CODES_CACHE: Dict[str, Tuple[float, set[str], int]] = {}
+_FOLDER_CODES_TTL_SEC = 15.0
+_SCANNED_DIR_PATHS: Dict[str, Dict[str, Path]] = {}
+
+
+def _record_scanned_dat_path(scan_root: Path, user_code: str, fp: Path) -> None:
+    code = (user_code or "").strip().upper()
+    if not code:
+        return
+    try:
+        key = str(scan_root.resolve())
+    except OSError:
+        key = str(scan_root)
+    with _FOLDER_CODES_LOCK:
+        _SCANNED_DIR_PATHS.setdefault(key, {})[code] = fp
+        cached = _FOLDER_CODES_CACHE.get(key)
+        if cached is not None:
+            cached[1].add(code)
+
+
 def _extract_codes_from_dat_path(p: Path, allow_read: bool = False) -> List[str]:
     codes: List[str] = []
-    raw_stem = extract_user_code_from_filename(p.name).strip()
-    if raw_stem and raw_stem.lower() != "online_user_id_data":
-        codes.append(raw_stem.upper())
-        if "-" in raw_stem:
-            tail = raw_stem.rsplit("-", 1)[-1].strip().upper()
-            if tail and tail not in codes:
-                codes.append(tail)
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        v = val.strip().upper()
+        if v and v not in seen and v != "ONLINE_USER_ID_DATA":
+            seen.add(v)
+            codes.append(v)
+
+    stem_clean = _BRACKET_TAG_RE.sub("", p.stem).strip(" +-_.")
+    if stem_clean and stem_clean.lower() != "online_user_id_data":
+        up = stem_clean.upper()
+        for m in _PES_USER_CODE_RE.findall(up):
+            _add(m)
+        plus_tail = stem_clean.split("+")[-1].strip(" +-_.")
+        if plus_tail:
+            _add(plus_tail)
+            if "-" in plus_tail:
+                _add(plus_tail.rsplit("-", 1)[-1])
+        if "-" in stem_clean:
+            _add(stem_clean.rsplit("-", 1)[-1])
+        _add(stem_clean)
     elif allow_read:
         try:
             acc = PesDatAccount.from_file(p)
             if acc.user_code:
-                codes.append(acc.user_code.strip().upper())
+                _add(acc.user_code)
         except Exception:
             pass
     return codes
@@ -479,6 +521,14 @@ def build_dat_path_map(roots: List[Path]) -> Dict[str, Path]:
     for target_root in roots:
         if not target_root or not target_root.is_dir():
             continue
+        try:
+            rkey = str(target_root.resolve())
+        except OSError:
+            rkey = str(target_root)
+        with _FOLDER_CODES_LOCK:
+            scanned = dict(_SCANNED_DIR_PATHS.get(rkey) or {})
+        for c, fp in scanned.items():
+            mapping.setdefault(c, fp)
         paths = iter_dat_files(target_root, recursive=True, sort=False)
         allow_read = len(paths) <= 1000
         for p in paths:
@@ -487,16 +537,29 @@ def build_dat_path_map(roots: List[Path]) -> Dict[str, Path]:
     return mapping
 
 
-def collect_folder_user_codes(folder_dir: Path) -> Tuple[set[str], int]:
-    """Return ``(user_codes_set, total_dat_files)`` found inside ``folder_dir``."""
+def collect_folder_user_codes(folder_dir: Path, force: bool = False) -> Tuple[set[str], int]:
+    """Return ``(user_codes_set, total_dat_files)`` found inside ``folder_dir`` (briefly cached)."""
     if not folder_dir.is_dir():
         return set(), 0
+    key = str(folder_dir.resolve())
+    now = time.time()
+    if not force:
+        with _FOLDER_CODES_LOCK:
+            cached = _FOLDER_CODES_CACHE.get(key)
+            if cached and (now - cached[0]) < _FOLDER_CODES_TTL_SEC:
+                extra = set((_SCANNED_DIR_PATHS.get(key) or {}).keys())
+                return set(cached[1]) | extra, cached[2]
+
     paths = iter_dat_files(folder_dir, recursive=True, sort=False)
     allow_read = len(paths) <= 1500
     codes: set[str] = set()
     for p in paths:
         for c in _extract_codes_from_dat_path(p, allow_read=allow_read):
             codes.add(c)
+    with _FOLDER_CODES_LOCK:
+        extra = set((_SCANNED_DIR_PATHS.get(key) or {}).keys())
+        codes |= extra
+        _FOLDER_CODES_CACHE[key] = (time.time(), set(codes), len(paths))
     return codes, len(paths)
 
 
@@ -764,6 +827,8 @@ class TeamCheckManager:
         self.fail_count: int = 0
 
         self.results: Deque[Dict[str, Any]] = deque(maxlen=150)
+        self.matched_codes: List[str] = []
+        self._matched_set: set[str] = set()
         self.logs: Deque[str] = deque(maxlen=120)
         self._thread: Optional[threading.Thread] = None
 
@@ -797,6 +862,8 @@ class TeamCheckManager:
             self.matched_count = 0
             self.fail_count = 0
             self.results.clear()
+            self.matched_codes.clear()
+            self._matched_set.clear()
             self.logs.clear()
 
         self._log(f"เริ่มเช็คนักเตะในทีม ({src_dir.name}/) | คำค้น='{cfg.query or 'ทั้งหมด/ตัวแรร์'}' (กำลังรวบรวมไฟล์ .dat...)")
@@ -869,6 +936,7 @@ class TeamCheckManager:
                         break
                     try:
                         acc = PesDatAccount.from_file(fp)
+                        _record_scanned_dat_path(scan_root, acc.user_code, fp)
                     except Exception:
                         with self._lock:
                             self.scanned_count += 1
@@ -892,6 +960,10 @@ class TeamCheckManager:
                                 self.scanned_count += 1
                                 if is_hit:
                                     self.matched_count += 1
+                                    uc_m = str(cached_entry.get("user_code") or acc.user_code).strip().upper()
+                                    if uc_m and uc_m not in self._matched_set:
+                                        self._matched_set.add(uc_m)
+                                        self.matched_codes.append(uc_m)
                                 if should_record:
                                     self.results.appendleft({
                                         "user_code": cached_entry.get("user_code") or acc.user_code,
@@ -930,6 +1002,10 @@ class TeamCheckManager:
                                 self.scanned_count += 1
                                 if is_hit:
                                     self.matched_count += 1
+                                    uc_m = str(info["user_code"] or "").strip().upper()
+                                    if uc_m and uc_m not in self._matched_set:
+                                        self._matched_set.add(uc_m)
+                                        self.matched_codes.append(uc_m)
                                 if should_record:
                                     self.results.appendleft({
                                         "user_code": info["user_code"],
@@ -992,6 +1068,7 @@ class TeamCheckManager:
                 "scanned_count": self.scanned_count,
                 "matched_count": self.matched_count,
                 "fail_count": self.fail_count,
+                "matched_codes": list(self.matched_codes),
                 "results": list(self.results),
                 "logs": list(self.logs)[:60],
             }
