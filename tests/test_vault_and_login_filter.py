@@ -1258,6 +1258,23 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             self.assertEqual(r_pick.json(), {"path": "C:\\Users\\leoku\\Desktop\\โฟลเดอร์ไอดี", "cancelled": False})
             self.assertEqual(mock_run.call_args.kwargs.get("encoding"), "utf-8")
 
+        # Verify missing card images are negative-cached so batch render doesn't re-hit HTTP 7,000+ times
+        miss_pid = 999888777666
+        cache_dir = self.base / "card_cache_miss_test"
+        resp_404 = MagicMock(status_code=404, content=b"")
+        fake_sess = MagicMock()
+        fake_sess.get.return_value = resp_404
+        with (
+            patch.object(team_render, "_IMG_MEM_CACHE", {}),
+            patch.object(team_render, "_IMG_MISS_CACHE", {}),
+            patch.object(team_render, "_CARD_RESIZED_CACHE", {}),
+            patch.object(team_render, "_get_http_session", return_value=fake_sess),
+        ):
+            self.assertIsNone(team_render._download_card_image(miss_pid, cache_dir=cache_dir))
+            self.assertIsNone(team_render._get_resized_card(miss_pid, 185))
+            self.assertIsNone(team_render._download_card_image(miss_pid, cache_dir=cache_dir))
+            self.assertEqual(fake_sess.get.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

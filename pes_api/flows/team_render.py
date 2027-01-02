@@ -35,12 +35,16 @@ TEMPLATE_PNG = Path(__file__).resolve().parents[1] / "assets" / "pes_players_tem
 DEFAULT_CARD_IMG_CACHE = Path(__file__).resolve().parents[1] / "card_img_cache"
 DEFAULT_EXPORT_IMG_DIR = BASE_DIR / "exports" / "team_cards"
 _IMG_MEM_CACHE: Dict[int, Image.Image] = {}
+_IMG_MISS_CACHE: Dict[int, float] = {}
 _CARD_RESIZED_CACHE: Dict[Tuple[int, int], Image.Image] = {}
 _IMG_LOCK = threading.Lock()
 _TEMPLATE_LOCK = threading.Lock()
 _TEMPLATE_CACHE: Optional[Image.Image] = None
+_TEMPLATE_RGB_CACHE: Optional[Image.Image] = None
 _HTTP_LOCAL = threading.local()
 _SAFE_NAME_RE = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+_CARD_BG_RGB = (2, 4, 18)
+_MISS_TTL_SEC = 1800.0
 
 # Measured directly on pes_players_template.png (960x540)
 _COL_X = (183, 337, 492, 647)
@@ -74,14 +78,15 @@ def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFo
 
 
 def _get_template() -> Image.Image:
-    global _TEMPLATE_CACHE
+    global _TEMPLATE_CACHE, _TEMPLATE_RGB_CACHE
     with _TEMPLATE_LOCK:
-        if _TEMPLATE_CACHE is None:
+        if _TEMPLATE_RGB_CACHE is None:
             if not TEMPLATE_PNG.is_file():
                 raise FileNotFoundError(f"Template image not found: {TEMPLATE_PNG}")
             with Image.open(TEMPLATE_PNG) as im:
                 _TEMPLATE_CACHE = im.convert("RGBA")
-        return _TEMPLATE_CACHE.copy()
+                _TEMPLATE_RGB_CACHE = _TEMPLATE_CACHE.convert("RGB")
+        return _TEMPLATE_RGB_CACHE.copy()
 
 
 def _get_http_session() -> requests.Session:
@@ -93,10 +98,14 @@ def _get_http_session() -> requests.Session:
     return sess
 
 
-def _download_card_image(pid: int, cache_dir: Path = DEFAULT_CARD_IMG_CACHE, timeout: int = 6) -> Optional[Image.Image]:
+def _download_card_image(pid: int, cache_dir: Path = DEFAULT_CARD_IMG_CACHE, timeout: int = 3) -> Optional[Image.Image]:
+    now = time.time()
     with _IMG_LOCK:
         if pid in _IMG_MEM_CACHE:
             return _IMG_MEM_CACHE[pid]
+        miss_until = _IMG_MISS_CACHE.get(pid, 0.0)
+        if miss_until > now:
+            return None
 
     cache_dir.mkdir(parents=True, exist_ok=True)
     local_file = cache_dir / f"{pid}_l.png"
@@ -130,27 +139,42 @@ def _download_card_image(pid: int, cache_dir: Path = DEFAULT_CARD_IMG_CACHE, tim
         except Exception:
             img = None
 
-    if img is not None:
-        with _IMG_LOCK:
+    with _IMG_LOCK:
+        if img is not None:
             _IMG_MEM_CACHE[pid] = img
+            _IMG_MISS_CACHE.pop(pid, None)
+        else:
+            _IMG_MISS_CACHE[pid] = time.time() + _MISS_TTL_SEC
     return img
+
+
+def _flatten_card_rgb(card_rgba: Image.Image) -> Image.Image:
+    if card_rgba.mode != "RGBA":
+        card_rgba = card_rgba.convert("RGBA")
+    bg = Image.new("RGB", card_rgba.size, _CARD_BG_RGB)
+    bg.paste(card_rgba, (0, 0), card_rgba)
+    return bg
 
 
 def _get_resized_card(pid: int, max_h: int) -> Optional[Image.Image]:
     if pid <= 0 or max_h <= 0:
         return None
     key = (pid, max_h)
+    now = time.time()
     with _IMG_LOCK:
         cached = _CARD_RESIZED_CACHE.get(key)
         if cached is not None:
             return cached
+        if _IMG_MISS_CACHE.get(pid, 0.0) > now:
+            return None
     base_im = _download_card_image(pid)
     if base_im is None:
         return None
     with _IMG_LOCK:
         full = _CARD_RESIZED_CACHE.get((pid, _CARD_H))
         if full is None:
-            full = base_im.resize((_CARD_W, _CARD_H), Image.Resampling.LANCZOS)
+            resized_rgba = base_im.resize((_CARD_W, _CARD_H), Image.Resampling.BILINEAR)
+            full = _flatten_card_rgb(resized_rgba)
             _CARD_RESIZED_CACHE[(pid, _CARD_H)] = full
         if max_h < _CARD_H:
             cropped = full.crop((0, 0, _CARD_W, max_h))
@@ -159,23 +183,23 @@ def _get_resized_card(pid: int, max_h: int) -> Optional[Image.Image]:
         return full
 
 
-def prefetch_card_images(pids: Iterable[int], max_workers: int = 16) -> None:
+def prefetch_card_images(pids: Iterable[int], max_workers: int = 32) -> None:
     unique = [int(p) for p in set(pids) if int(p) > 0]
     if not unique:
         return
+    now = time.time()
     with _IMG_LOCK:
-        missing = [p for p in unique if p not in _IMG_MEM_CACHE]
+        missing = [p for p in unique if p not in _IMG_MEM_CACHE and _IMG_MISS_CACHE.get(p, 0.0) <= now]
     if not missing:
         return
     with ThreadPoolExecutor(max_workers=min(max_workers, len(missing))) as ex:
         list(ex.map(_download_card_image, missing))
 
 
-def _draw_fallback_card(canvas: Image.Image, x: int, y: int, cw: int, ch: int, player: Dict[str, Any]) -> None:
-    draw = ImageDraw.Draw(canvas)
-    draw.rectangle([x, y, x + cw, y + ch], fill=(64, 14, 18, 255), outline=(100, 116, 139, 200), width=1)
+def _draw_fallback_card(draw: ImageDraw.ImageDraw, x: int, y: int, cw: int, ch: int, player: Dict[str, Any]) -> None:
+    draw.rectangle([x, y, x + cw, y + ch], fill=(64, 14, 18), outline=(100, 116, 139), width=1)
     name = str(player.get("name") or player.get("id") or "")[:16]
-    draw.text((x + 8, y + ch - 42), name, font=_load_font(12, bold=True), fill=(243, 244, 246, 255))
+    draw.text((x + 8, y + ch - 42), name, font=_load_font(12, bold=True), fill=(243, 244, 246))
 
 
 def _select_showcase_players(
@@ -276,14 +300,14 @@ def render_team_showcase_png(
     f_num = _load_font(17, bold=False)
     f_cap = _load_font(16, bold=False)
 
-    draw.rectangle([58, 6, 195, 36], fill=(0, 0, 0, 255))
-    draw.text((61, 10), f"{coins:,}", font=f_num, fill=(242, 242, 242, 255))
+    draw.rectangle([58, 6, 195, 36], fill=(0, 0, 0))
+    draw.text((61, 10), f"{coins:,}", font=f_num, fill=(242, 242, 242))
 
-    draw.rectangle([254, 6, 460, 36], fill=(0, 0, 0, 255))
-    draw.text((257, 10), f"{gp:,}", font=f_num, fill=(242, 242, 242, 255))
+    draw.rectangle([254, 6, 460, 36], fill=(0, 0, 0))
+    draw.text((257, 10), f"{gp:,}", font=f_num, fill=(242, 242, 242))
 
-    draw.rectangle([718, 6, 882, 36], fill=(0, 0, 0, 255))
-    draw.text((726, 11), f"Capacity: {total_players}/500", font=f_cap, fill=(242, 242, 242, 255))
+    draw.rectangle([718, 6, 882, 36], fill=(0, 0, 0))
+    draw.text((726, 11), f"Capacity: {total_players}/500", font=f_cap, fill=(242, 242, 242))
 
     # 2) Clear empty card slots cleanly or paint each card into the exact template slots
     f_ovr = _load_font(22, bold=True)
@@ -299,41 +323,41 @@ def render_team_showcase_png(
             continue
 
         if idx >= len(players):
-            draw.rectangle([x, y, x + _CARD_W, y + max_h], fill=(2, 4, 18, 255))
+            draw.rectangle([x, y, x + _CARD_W, y + max_h], fill=_CARD_BG_RGB)
             continue
 
         pl = players[idx]
         pid = int(pl.get("id") or 0)
         card_im = _get_resized_card(pid, max_h) if pid > 0 else None
         if card_im is not None:
-            canvas.alpha_composite(card_im, (x, y))
+            canvas.paste(card_im, (x, y))
         else:
-            _draw_fallback_card(canvas, x, y, _CARD_W, max_h, pl)
+            _draw_fallback_card(draw, x, y, _CARD_W, max_h, pl)
 
         ovr_txt = str(pl.get("ovr") or "")
         if ovr_txt and max_h > 30:
-            draw.text((x + 8, y + 6), ovr_txt, font=f_ovr, fill=(0, 0, 0, 185))
-            draw.text((x + 7, y + 5), ovr_txt, font=f_ovr, fill=(248, 250, 252, 255))
+            draw.text((x + 8, y + 6), ovr_txt, font=f_ovr, fill=(10, 10, 14))
+            draw.text((x + 7, y + 5), ovr_txt, font=f_ovr, fill=(248, 250, 252))
 
         if max_h >= _CARD_H and normalize_card_type(pl.get("type")) == "STANDARD":
             nm = str(pl.get("name") or "")[:16]
             nw = int(draw.textlength(nm, font=f_std_name)) if hasattr(draw, "textlength") else len(nm) * 6
             nx = x + max(4, (_CARD_W - nw) // 2)
-            draw.text((nx + 1, y + _CARD_H - 35), nm, font=f_std_name, fill=(0, 0, 0, 190))
-            draw.text((nx, y + _CARD_H - 36), nm, font=f_std_name, fill=(248, 250, 252, 255))
+            draw.text((nx + 1, y + _CARD_H - 35), nm, font=f_std_name, fill=(10, 10, 14))
+            draw.text((nx, y + _CARD_H - 36), nm, font=f_std_name, fill=(248, 250, 252))
 
         if max_h >= _CARD_H:
             if idx == 0:
-                draw.rectangle([x, y, x + _CARD_W - 1, y + _CARD_H - 1], outline=(255, 255, 255, 255), width=2)
+                draw.rectangle([x, y, x + _CARD_W - 1, y + _CARD_H - 1], outline=(255, 255, 255), width=2)
             else:
-                draw.rectangle([x, y, x + _CARD_W - 1, y + _CARD_H - 1], outline=(105, 112, 124, 180), width=1)
+                draw.rectangle([x, y, x + _CARD_W - 1, y + _CARD_H - 1], outline=(105, 112, 124), width=1)
         else:
-            draw.line([(x, y), (x + _CARD_W - 1, y)], fill=(105, 112, 124, 180), width=1)
-            draw.line([(x, y), (x, y + max_h - 1)], fill=(105, 112, 124, 180), width=1)
-            draw.line([(x + _CARD_W - 1, y), (x + _CARD_W - 1, y + max_h - 1)], fill=(105, 112, 124, 180), width=1)
+            draw.line([(x, y), (x + _CARD_W - 1, y)], fill=(105, 112, 124), width=1)
+            draw.line([(x, y), (x, y + max_h - 1)], fill=(105, 112, 124), width=1)
+            draw.line([(x + _CARD_W - 1, y), (x + _CARD_W - 1, y + max_h - 1)], fill=(105, 112, 124), width=1)
 
     out = io.BytesIO()
-    canvas.convert("RGB").save(out, format="PNG", compress_level=compress_level)
+    canvas.save(out, format="PNG", compress_level=compress_level)
     fname = f"C{coins}_{code}.png"
     return fname, out.getvalue()
 
@@ -396,9 +420,9 @@ def render_team_batch_images(
         sel = _select_showcase_players(ent.get("players") or [], card_types=card_types, target_ids=target_ids, max_cards=12)
         all_pids.extend(int(p.get("id") or 0) for p in sel)
 
-    prefetch_card_images(all_pids, max_workers=16)
+    prefetch_card_images(all_pids, max_workers=32)
     total = len(entries)
-    workers = min(10, max(2, os.cpu_count() or 4))
+    workers = min(16, max(4, (os.cpu_count() or 4) * 2))
 
     if mode == "folder":
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -476,7 +500,7 @@ def render_team_batch_images(
         if code in dat_map:
             dat_raw = dat_map[code][1]
         else:
-            fp = dat_path_map.get(code) or find_dat_by_user_code(code)
+            fp = dat_path_map.get(code)
             if fp is not None and fp.is_file():
                 dat_raw = fp.read_bytes()
         summary_line = f"{code} | Coins: {int(ent.get('coins') or 0)} | HIT: {summary_txt} | Folder: {base}/"
@@ -492,22 +516,25 @@ def render_team_batch_images(
 
     done_cnt = 0
     summary_lines: List[str] = []
+    chunk_size = 256
     try:
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = [ex.submit(_render_one, ent) for ent in entries]
-            for fut in as_completed(futs):
-                name_or_base, png_bytes, dat_raw, summary_line = fut.result()
-                if is_bundle:
-                    zf.writestr(f"{name_or_base}/{name_or_base}.png", png_bytes)
-                    if dat_raw is not None:
-                        zf.writestr(f"{name_or_base}/{name_or_base}.dat", dat_raw)
-                    if summary_line:
-                        summary_lines.append(summary_line)
-                else:
-                    zf.writestr(name_or_base, png_bytes)
-                done_cnt += 1
-                if on_progress:
-                    on_progress(done_cnt, total)
+            for start_i in range(0, total, chunk_size):
+                batch_ents = entries[start_i : start_i + chunk_size]
+                futs = [ex.submit(_render_one, ent) for ent in batch_ents]
+                for fut in as_completed(futs):
+                    name_or_base, png_bytes, dat_raw, summary_line = fut.result()
+                    if is_bundle:
+                        zf.writestr(f"{name_or_base}/{name_or_base}.png", png_bytes, compress_type=zipfile.ZIP_STORED)
+                        if dat_raw is not None:
+                            zf.writestr(f"{name_or_base}/{name_or_base}.dat", dat_raw)
+                        if summary_line:
+                            summary_lines.append(summary_line)
+                    else:
+                        zf.writestr(name_or_base, png_bytes, compress_type=zipfile.ZIP_STORED)
+                    done_cnt += 1
+                    if on_progress:
+                        on_progress(done_cnt, total)
         if is_bundle and summary_lines:
             zf.writestr("hits.txt", ("\n".join(sorted(summary_lines)) + "\n").encode("utf-8"))
     finally:
