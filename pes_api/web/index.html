@@ -816,6 +816,7 @@
     <div class="nav-item" id="nav-team" onclick="switchMode('team')"><span>เช็คชื่อนักเตะ (Team)</span><span class="badge" id="nav-team-badge">READY</span></div>
     <div class="nav-item" id="nav-capture" onclick="switchMode('capture')"><span>แคปรูป PNG / ZIP</span><span class="badge" id="nav-capture-badge">0</span></div>
     <div class="nav-item" id="nav-gacha" onclick="switchMode('gacha')"><span>สุ่มกาชา (Gacha)</span><span class="badge" id="nav-gacha-badge">READY</span></div>
+    <div class="nav-item" id="nav-tutorial" onclick="switchMode('tutorial')"><span>ข้ามสอนเล่น (Tutorial)</span><span class="badge" id="nav-tutorial-badge">READY</span></div>
     <a class="nav-item" href="/docs" target="_blank"><span>Swagger API</span><span class="badge">/docs</span></a>
   </div>
   <div>
@@ -829,6 +830,10 @@
     <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">
       <span>สร้างใหม่ (accounts_gen):</span>
       <strong style="color:var(--green)" id="side-gen-total">0</strong>
+    </div>
+    <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">
+      <span>ข้ามสอนเล่น (turtoral-dat):</span>
+      <strong style="color:var(--green)" id="side-tutorial-total">0</strong>
     </div>
     <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">
       <span>คัดออก (failed):</span>
@@ -1007,6 +1012,7 @@
         <div class="tab-pills">
           <span class="tab-pill active" id="vtab-accounts" onclick="setVaultBucket('accounts')">✅ ใช้ได้ (accounts/)</span>
           <span class="tab-pill" id="vtab-gen" onclick="setVaultBucket('gen')">🆕 สร้างใหม่ (accounts_gen/)</span>
+          <span class="tab-pill" id="vtab-tutorial" onclick="setVaultBucket('tutorial')">🎓 turtoral-dat</span>
           <span class="tab-pill" id="vtab-gacha_hit" onclick="setVaultBucket('gacha_hit')">🎯 Gacha HIT</span>
           <span class="tab-pill" id="vtab-gacha_norandom" onclick="setVaultBucket('gacha_norandom')">⏭️ norandom</span>
           <span class="tab-pill" id="vtab-failed" onclick="setVaultBucket('failed')">🚫 คัดออก (accounts_failed/)</span>
@@ -1503,6 +1509,101 @@
       </div>
     </div>
   </div>
+
+  <!-- Tutorial Skip View -->
+  <div id="tutorial-view" style="display:none;flex-direction:column;gap:14px">
+    <div class="card">
+      <div class="card-title">
+        <span>🎓 ข้ามสอนเล่นอัตโนมัติ (Skip Tutorial) · แยกเก็บใน turtoral-dat/</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="badge live" id="tut-saved-badge">turtoral-dat/: 0 ไฟล์</span>
+          <span class="badge" id="tut-progress-badge">0 / 0</span>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1.35fr;gap:12px;margin-bottom:10px">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px">
+            <span style="font-size:12px;color:var(--muted)">แหล่งไฟล์ .dat ที่จะนำมาข้ามสอนเล่น</span>
+            <button type="button" class="btn btn-sm" onclick="$('tut-folder-input').click()">📂 เลือกโฟลเดอร์ไฟล์</button>
+          </div>
+          <select id="tut-source" class="vault-input" style="width:100%;margin-bottom:8px" onchange="onTutSourceChange()">
+            <option value="uploaded" selected>📂 โยน/ลากไฟล์ .dat / .zip / โฟลเดอร์ ด้านล่าง</option>
+            <option value="gen">🆕 โฟลเดอร์ accounts_gen/ (สร้างใหม่)</option>
+            <option value="inbox">📥 โฟลเดอร์ accounts_inbox/ (กล่องนำเข้า)</option>
+            <option value="accounts">✅ โฟลเดอร์ accounts/ (คลังหลัก)</option>
+            <option value="custom">📁 เลือกโฟลเดอร์เอง (ระบุ Path)</option>
+          </select>
+          <div id="tut-custom-path-wrap" style="display:none;gap:6px;margin-bottom:8px">
+            <input type="text" id="tut-folder-path" class="vault-input" placeholder="ระบุ Path โฟลเดอร์ .dat เช่น C:\Users\...\raw_dats" style="flex:1" />
+            <button type="button" class="btn btn-sm btn-blue" onclick="browseLocalFolder('tut-folder-path')">📂 เลือก</button>
+          </div>
+          <input type="file" id="tut-file-input" multiple accept=".dat,.zip,.json,.txt" style="display:none" onchange="handleTutFiles(this.files, false)" />
+          <input type="file" id="tut-folder-input" webkitdirectory directory multiple style="display:none" onchange="handleTutFiles(this.files, true)" />
+          <div id="tut-dropzone" class="gacha-drop" onclick="$('tut-file-input').click()" ondragover="event.preventDefault();this.classList.add('drag')" ondragleave="this.classList.remove('drag')" ondrop="handleTutDrop(event)">
+            <div id="tut-drop-label">📂 โยน / ลากไฟล์ .dat, .zip หรือโฟลเดอร์มาวางตรงนี้ หรือคลิกเพื่อเลือกไฟล์</div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;justify-content:space-between">
+          <div class="vault-toolbar">
+            <div class="ctrl-group">
+              <label>Workers</label>
+              <input type="number" id="tut-workers" value="32" min="1" max="512" style="width:75px" />
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+              <input type="checkbox" id="tut-proxy" checked /> ใช้ Proxy
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+              <input type="checkbox" id="tut-move" checked /> ย้ายออกจากโฟลเดอร์เดิม (ส่งแยกเข้า turtoral-dat/)
+            </label>
+          </div>
+          <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+              <input type="checkbox" id="tut-claim-box" /> รับกล่องของขวัญด้วย
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+              <input type="checkbox" id="tut-claim-ads" /> ดูโฆษณา (Ads) ด้วย
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+              <input type="checkbox" id="tut-play-daily" /> เล่นเกมประจำวันด้วย
+            </label>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn btn-green" id="btn-tut-start" onclick="startTutorialSkip()">▶ เริ่มข้ามสอนเล่น</button>
+            <button class="btn btn-amber" id="btn-tut-pause" onclick="pauseTutorialSkip()" disabled>⏸ พัก</button>
+            <button class="btn btn-red" id="btn-tut-stop" onclick="stopTutorialSkip()" disabled>⏹ หยุด</button>
+            <button class="btn btn-blue" id="btn-tut-zip" onclick="downloadTutorialZip()">📦 โหลด .dat จาก turtoral-dat/ (.zip)</button>
+            <button class="btn btn-sm" onclick="switchMode('vault');setVaultBucket('tutorial')">📁 เปิดดูในคลัง turtoral-dat/</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted)" id="tut-out-dir-txt">ปลายทางเก็บไฟล์: turtoral-dat/</div>
+        </div>
+      </div>
+
+      <div style="font-size:12px;color:var(--muted);margin:6px 0" id="tut-stats">พร้อมข้ามสอนเล่น · โยนไฟล์ .dat หรือเลือกโฟลเดอร์แล้วกดเริ่ม</div>
+      <div class="vault-table-wrap" style="max-height:280px">
+        <table class="vault-table">
+          <thead>
+            <tr>
+              <th>user_code</th>
+              <th>สถานะ</th>
+              <th>เหรียญ</th>
+              <th>GP</th>
+              <th>ไฟล์ที่บันทึกใน turtoral-dat/</th>
+              <th>เวลา</th>
+            </tr>
+          </thead>
+          <tbody id="tut-tbody">
+            <tr><td colspan="6" style="color:var(--muted);text-align:center;padding:14px">ยังไม่มีรายการ</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="margin-top:10px">
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px">Log ข้ามสอนเล่นล่าสุด</div>
+        <div class="log-box" id="tut-logs" style="max-height:130px"></div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- Sticky Bottom Control Bar -->
@@ -1760,18 +1861,21 @@ function switchMode(mode) {
   $('nav-team').classList.toggle('active', mode === 'team');
   $('nav-capture').classList.toggle('active', mode === 'capture');
   $('nav-gacha').classList.toggle('active', mode === 'gacha');
+  if ($('nav-tutorial')) $('nav-tutorial').classList.toggle('active', mode === 'tutorial');
 
   const isVault = mode === 'vault';
   const isDaily = mode === 'daily';
   const isTeam = mode === 'team';
   const isCapture = mode === 'capture';
   const isGacha = mode === 'gacha';
-  const hideRunner = isVault || isTeam || isCapture || isGacha;
+  const isTutorial = mode === 'tutorial';
+  const hideRunner = isVault || isTeam || isCapture || isGacha || isTutorial;
   $('runner-view').style.display = hideRunner ? 'none' : 'flex';
   $('vault-view').style.display = isVault ? 'flex' : 'none';
   $('team-view').style.display = isTeam ? 'flex' : 'none';
   $('capture-view').style.display = isCapture ? 'flex' : 'none';
   $('gacha-view').style.display = isGacha ? 'flex' : 'none';
+  if ($('tutorial-view')) $('tutorial-view').style.display = isTutorial ? 'flex' : 'none';
   $('bottom-bar').style.display = hideRunner ? 'none' : 'flex';
 
   if (isVault) {
@@ -1792,6 +1896,10 @@ function switchMode(mode) {
   } else if (isGacha) {
     $('topbar-title').textContent = 'สุ่มกาชา (Gacha) · ดึงตู้ล่าสุดจากเซิร์ฟเวอร์และสุ่มอัตโนมัติ';
     enterGachaMode();
+  } else if (isTutorial) {
+    $('topbar-title').textContent = 'ข้ามสอนเล่น (Tutorial Skip) · แยกไฟล์เสร็จแล้วเก็บใน turtoral-dat/';
+    onTutSourceChange();
+    pollTutorialState();
   } else {
     $('topbar-title').textContent = isDaily
       ? 'จอติดตามสด · Login & คัด ID ที่เข้าไม่ได้ + รับรายวัน'
@@ -1912,10 +2020,12 @@ async function pollState() {
     const scanNote = d.vault_scanning ? ' (กำลังนับ...)' : '';
     const accTotal = (d.accounts_total ?? 0).toLocaleString();
     const genTotal = (d.gen_total ?? 0).toLocaleString();
+    const tutTotal = (d.tutorial_total ?? 0).toLocaleString();
     const failTotal = (d.failed_total ?? 0).toLocaleString();
     const inboxTotal = (d.inbox_total ?? 0).toLocaleString();
     $('side-accounts-total').textContent = `${accTotal} ไฟล์${scanNote}`;
     if ($('side-gen-total')) $('side-gen-total').textContent = `${genTotal} ไฟล์`;
+    if ($('side-tutorial-total')) $('side-tutorial-total').textContent = `${tutTotal} ไฟล์`;
     $('side-failed-total').textContent = `${failTotal} ไฟล์`;
     $('side-inbox-total').textContent = `${inboxTotal} ไฟล์`;
     $('nav-vault-badge').textContent = accTotal;
@@ -1940,6 +2050,10 @@ async function pollState() {
     }
     if (activeMode === 'gacha') {
       await pollGachaState();
+      return;
+    }
+    if (activeMode === 'tutorial') {
+      await pollTutorialState();
       return;
     }
     if (activeMode === 'team') {
@@ -2105,10 +2219,12 @@ async function loadVaultStats(forceRefresh = false) {
 
     $('side-accounts-total').textContent = `${(s.accounts_total ?? 0).toLocaleString()} ไฟล์`;
     if ($('side-gen-total')) $('side-gen-total').textContent = `${(s.gen_total ?? 0).toLocaleString()} ไฟล์`;
+    if ($('side-tutorial-total')) $('side-tutorial-total').textContent = `${(s.tutorial_total ?? 0).toLocaleString()} ไฟล์`;
     $('side-failed-total').textContent = `${(s.failed_total ?? 0).toLocaleString()} ไฟล์`;
     $('side-inbox-total').textContent = `${(s.inbox_total ?? 0).toLocaleString()} ไฟล์`;
     $('nav-vault-badge').textContent = (s.accounts_total ?? 0).toLocaleString();
     if ($('vtab-gen')) $('vtab-gen').textContent = `🆕 สร้างใหม่ (${(s.gen_total ?? 0).toLocaleString()})`;
+    if ($('vtab-tutorial')) $('vtab-tutorial').textContent = `🎓 turtoral-dat (${(s.tutorial_total ?? 0).toLocaleString()})`;
     if ($('vtab-gacha_hit')) $('vtab-gacha_hit').textContent = `🎯 Gacha HIT (${(s.gacha_hit_total ?? 0).toLocaleString()})`;
     if ($('vtab-gacha_norandom')) $('vtab-gacha_norandom').textContent = `⏭️ norandom (${(s.gacha_norandom_total ?? 0).toLocaleString()})`;
   } catch (e) {}
@@ -2117,7 +2233,7 @@ async function loadVaultStats(forceRefresh = false) {
 function setVaultBucket(bucket) {
   vaultBucket = bucket;
   vaultPage = 0;
-  ['accounts', 'gen', 'gacha_hit', 'gacha_norandom', 'failed', 'inbox'].forEach(b => {
+  ['accounts', 'gen', 'tutorial', 'gacha_hit', 'gacha_norandom', 'failed', 'inbox'].forEach(b => {
     const el = $('vtab-' + b);
     if (!el) return;
     if (b === 'failed') el.className = 'tab-pill' + (bucket === b ? ' active-red' : '');
@@ -3995,6 +4111,179 @@ function bindGachaConfigAutoSave() {
       el.addEventListener('input', scheduleSaveGachaConfig);
     }
   });
+}
+
+// === Tutorial Skip Dashboard Logic ===
+let tutUploadedItems = [];
+let isTutPolling = false;
+
+function onTutSourceChange() {
+  const src = $('tut-source')?.value || 'uploaded';
+  if ($('tut-custom-path-wrap')) $('tut-custom-path-wrap').style.display = src === 'custom' ? 'flex' : 'none';
+}
+
+async function handleTutDrop(ev) {
+  ev.preventDefault();
+  $('tut-dropzone').classList.remove('drag');
+  $('tut-drop-label').innerHTML = '⏳ กำลังสแกนไฟล์ที่โยนลงมา...';
+  try {
+    const files = await _collectDroppedEntries(ev.dataTransfer);
+    await handleTutFiles(files, true);
+  } catch (e) {
+    $('tut-drop-label').innerHTML = '📂 โยน / ลากไฟล์ .dat, .zip หรือโฟลเดอร์มาวางตรงนี้ หรือคลิกเพื่อเลือกไฟล์';
+    alert('อ่านไฟล์ที่ลากวางไม่สำเร็จ: ' + (e.message || e));
+  }
+}
+
+async function handleTutFiles(fileList, filterExts = false) {
+  const rawArr = Array.from(fileList || []);
+  const arr = rawArr.filter(f => {
+    if (!f || f.size === 0) return false;
+    const low = (f.name || '').toLowerCase();
+    if (!filterExts) return true;
+    return low.endsWith('.dat') || low.endsWith('.zip') || low.endsWith('.json') || low.endsWith('.txt');
+  });
+  if (!arr.length) {
+    $('tut-drop-label').innerHTML = '📂 โยน / ลากไฟล์ .dat, .zip หรือโฟลเดอร์มาวางตรงนี้ หรือคลิกเพื่อเลือกไฟล์';
+    alert('ไม่พบไฟล์ .dat / .zip / .json / .txt ที่ใช้งานได้');
+    return;
+  }
+  $('tut-drop-label').innerHTML = `⏳ กำลังอ่าน ${arr.length.toLocaleString()} ไฟล์...`;
+  const loaded = [];
+  for (let i = 0; i < arr.length; i++) {
+    const f = arr[i];
+    try {
+      const buf = await f.arrayBuffer();
+      if (!buf || !buf.byteLength) continue;
+      loaded.push({ filename: f.name, content_b64: arrayBufferToBase64(buf) });
+    } catch (e) {}
+    if ((i + 1) % 200 === 0) {
+      $('tut-drop-label').innerHTML = `⏳ กำลังอ่าน ${i + 1} / ${arr.length} ไฟล์...`;
+    }
+  }
+  if (!loaded.length) {
+    $('tut-drop-label').innerHTML = '📂 โยน / ลากไฟล์ .dat, .zip หรือโฟลเดอร์มาวางตรงนี้ หรือคลิกเพื่อเลือกไฟล์';
+    alert('ไม่สามารถอ่านไฟล์ที่เลือกได้');
+    return;
+  }
+  tutUploadedItems = loaded;
+  $('tut-source').value = 'uploaded';
+  onTutSourceChange();
+  $('tut-drop-label').innerHTML = `✅ โหลดไฟล์แล้ว <strong style="color:var(--green)">${loaded.length.toLocaleString()} ไฟล์</strong> (พร้อมกดเริ่มข้ามสอนเล่น)`;
+}
+
+async function startTutorialSkip() {
+  const src = $('tut-source')?.value || 'uploaded';
+  const folderPath = ($('tut-folder-path')?.value || '').trim();
+  if (src === 'uploaded' && !tutUploadedItems.length) {
+    alert('กรุณาโยน/ลากไฟล์ .dat หรือ .zip ลงช่อง หรือเลือกแหล่งโฟลเดอร์ก่อน');
+    return;
+  }
+  if (src === 'custom' && !folderPath) {
+    alert('กรุณาระบุหรือเลือก Path โฟลเดอร์ก่อน');
+    return;
+  }
+  const btn = $('btn-tut-start');
+  const prevTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังเริ่ม...'; }
+  try {
+    const r = await fetch('/api/tutorial/start', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        source: src,
+        folder_path: folderPath,
+        workers: Math.max(1, Math.min(512, parseInt($('tut-workers')?.value || '32', 10) || 32)),
+        use_proxy: !!$('tut-proxy')?.checked,
+        move_from_source: !!$('tut-move')?.checked,
+        claim_presents: !!$('tut-claim-box')?.checked,
+        claim_ads: !!$('tut-claim-ads')?.checked,
+        play_daily: !!$('tut-play-daily')?.checked,
+        uploaded_items: src === 'uploaded' ? tutUploadedItems : [],
+      }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      alert(apiErrMsg(d, 'เริ่มข้ามสอนเล่นไม่สำเร็จ'));
+      return;
+    }
+    await pollTutorialState();
+  } catch (e) {
+    alert('เริ่มข้ามสอนเล่นไม่สำเร็จ: ' + (e.message || e));
+  } finally {
+    if (btn && btn.textContent === '⏳ กำลังเริ่ม...') {
+      btn.textContent = prevTxt || '▶ เริ่มข้ามสอนเล่น';
+      btn.disabled = false;
+    }
+  }
+}
+
+async function pauseTutorialSkip() {
+  await fetch('/api/tutorial/pause', { method: 'POST' });
+  pollTutorialState();
+}
+
+async function stopTutorialSkip() {
+  await fetch('/api/tutorial/stop', { method: 'POST' });
+  pollTutorialState();
+}
+
+async function pollTutorialState() {
+  if (isTutPolling) return;
+  isTutPolling = true;
+  try {
+    const r = await fetch('/api/tutorial/state');
+    const d = await r.json();
+    const badge = $('nav-tutorial-badge');
+    if (badge) {
+      if (d.running) {
+        badge.textContent = d.paused ? 'PAUSED' : 'RUN';
+        badge.className = 'badge live';
+      } else {
+        badge.textContent = 'READY';
+        badge.className = 'badge';
+      }
+    }
+    $('btn-tut-start').disabled = !!d.running;
+    $('btn-tut-pause').disabled = !d.running;
+    $('btn-tut-stop').disabled = !d.running;
+    $('btn-tut-pause').textContent = d.paused ? '▶ ทำต่อ' : '⏸ พัก';
+
+    const proc = d.processed_count || 0;
+    const tot = d.total_accounts || 0;
+    const savedTot = d.saved_total || 0;
+    $('tut-saved-badge').textContent = `turtoral-dat/: ${savedTot.toLocaleString()} ไฟล์`;
+    $('tut-progress-badge').textContent = d.scanning_files && tot === 0
+      ? 'กำลังนับไฟล์...'
+      : `${proc.toLocaleString()} / ${tot.toLocaleString()} ไอดี`;
+    if (d.output_dir) $('tut-out-dir-txt').textContent = `ปลายทางเก็บไฟล์: ${d.output_dir}`;
+    $('tut-stats').textContent = `${d.running ? (d.paused ? '⏸ พักชั่วคราว' : (d.scanning_files && tot === 0 ? '📂 กำลังนับไฟล์...' : '🎓 กำลังข้ามสอนเล่น')) : 'พร้อมทำงาน'} · สำเร็จ ${proc.toLocaleString()}/${tot.toLocaleString()} · ข้ามใหม่ ${(d.skipped_count || 0).toLocaleString()} · ผ่านอยู่แล้ว ${(d.already_done_count || 0).toLocaleString()} · พลาด ${(d.fail_count || 0).toLocaleString()} · เวลา ${fmtTime(d.elapsed_sec || 0)}`;
+
+    const rows = d.results || [];
+    if (!rows.length) {
+      $('tut-tbody').innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center;padding:14px">ยังไม่มีรายการ</td></tr>';
+    } else {
+      $('tut-tbody').innerHTML = rows.map(row => `
+        <tr>
+          <td><strong class="c-blue">${esc(row.user_code)}</strong></td>
+          <td>${row.skipped_now ? '<span class="badge live">ข้ามสอนเล่นใหม่</span>' : '<span class="badge">ผ่านอยู่แล้ว</span>'}</td>
+          <td><strong class="c-amber">${(row.coins ?? 0).toLocaleString()}</strong></td>
+          <td>${(row.gp ?? 0).toLocaleString()}</td>
+          <td style="font-family:Consolas,monospace">${esc(row.filename || '')}</td>
+          <td style="color:var(--muted)">${esc(row.ts || '')}</td>
+        </tr>
+      `).join('');
+    }
+    $('tut-logs').innerHTML = (d.logs || []).map(l => `<div class="log-line">${esc(l)}</div>`).join('');
+  } catch (e) {
+    // ignore transient poll error
+  } finally {
+    isTutPolling = false;
+  }
+}
+
+function downloadTutorialZip() {
+  window.location.href = '/api/tutorial/export-zip';
 }
 
 bindGachaConfigAutoSave();

@@ -73,6 +73,7 @@ from .flows.team_render import (
     render_team_batch_images,
     render_team_showcase_png,
 )
+from .flows.tutorial_runner import TutorialRunConfig, TutorialSkipManager
 
 WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 
@@ -89,6 +90,7 @@ folder_import_manager = FolderImportManager()
 team_manager = TeamCheckManager()
 gacha_manager = GachaManager()
 capture_batch_manager = CaptureBatchManager()
+tutorial_manager = TutorialSkipManager()
 
 
 class CreateIdRequest(BaseModel):
@@ -160,6 +162,7 @@ def reroll_state():
     snap["gen_total"] = counts.get("gen_total", 0)
     snap["gacha_hit_total"] = counts.get("gacha_hit_total", 0)
     snap["gacha_norandom_total"] = counts.get("gacha_norandom_total", 0)
+    snap["tutorial_total"] = counts.get("tutorial_total", 0)
     snap["vault_scanning"] = counts["scanning"]
     return snap
 
@@ -191,6 +194,7 @@ def daily_state():
     snap["gen_total"] = counts.get("gen_total", 0)
     snap["gacha_hit_total"] = counts.get("gacha_hit_total", 0)
     snap["gacha_norandom_total"] = counts.get("gacha_norandom_total", 0)
+    snap["tutorial_total"] = counts.get("tutorial_total", 0)
     snap["vault_scanning"] = counts["scanning"]
     return snap
 
@@ -1082,4 +1086,68 @@ def gacha_export_hit_bundle_zip():
         content=res["zip_bytes"],
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="pes_gacha_hit_dat_png.zip"'},
+    )
+
+
+class TutorialStartRequest(BaseModel):
+    source: str = Field(default="uploaded")  # uploaded | accounts | gen | inbox | custom
+    folder_path: str = Field(default="")
+    workers: int = Field(default=32, ge=1, le=512)
+    use_proxy: bool = Field(default=True)
+    move_from_source: bool = Field(default=True)
+    claim_presents: bool = Field(default=False)
+    claim_ads: bool = Field(default=False)
+    play_daily: bool = Field(default=False)
+    uploaded_items: List[GachaUploadItem] = Field(default_factory=list)
+    timeout_sec: int = Field(default=15, ge=5, le=60)
+
+
+@app.get("/api/tutorial/state")
+def tutorial_state():
+    return tutorial_manager.snapshot()
+
+
+@app.post("/api/tutorial/start")
+def tutorial_start(req: TutorialStartRequest):
+    try:
+        cfg = TutorialRunConfig(
+            source=req.source,
+            folder_path=req.folder_path,
+            workers=req.workers,
+            use_proxy=req.use_proxy,
+            move_from_source=req.move_from_source,
+            claim_presents=req.claim_presents,
+            claim_ads=req.claim_ads,
+            play_daily=req.play_daily,
+            uploaded_items=[it.model_dump() for it in req.uploaded_items],
+            timeout_sec=req.timeout_sec,
+        )
+        tutorial_manager.start(cfg)
+        return {"status": "started"}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/tutorial/pause")
+def tutorial_pause():
+    return {"paused": tutorial_manager.pause_toggle()}
+
+
+@app.post("/api/tutorial/stop")
+def tutorial_stop():
+    tutorial_manager.stop()
+    return {"status": "stopping"}
+
+
+@app.get("/api/tutorial/export-zip")
+def tutorial_export_zip():
+    data = tutorial_manager.export_done_zip_bytes()
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="turtoral-dat.zip"'},
     )

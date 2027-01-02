@@ -27,6 +27,7 @@ DEFAULT_FAILED_DIR = DEFAULT_OUTPUT_DIR.parent / "accounts_failed"
 DEFAULT_INBOX_DIR = DEFAULT_OUTPUT_DIR.parent / "accounts_inbox"
 DEFAULT_GACHA_HIT_DIR = DEFAULT_OUTPUT_DIR.parent / "accounts_gacha_hit"
 DEFAULT_GACHA_NORANDOM_DIR = DEFAULT_OUTPUT_DIR.parent / "accounts_gacha_norandom"
+DEFAULT_TUTORIAL_DIR = DEFAULT_OUTPUT_DIR.parent / "turtoral-dat"
 MANIFEST_FILENAME = "failed_manifest.json"
 MANIFEST_EVENTS_FILENAME = "failed_events.jsonl"
 MAX_DAT_IMPORT_BYTES = 1024 * 1024
@@ -66,6 +67,7 @@ def get_cached_bucket_counts(
         str(DEFAULT_GEN_DIR.resolve()),
         str(DEFAULT_GACHA_HIT_DIR.resolve()),
         str(DEFAULT_GACHA_NORANDOM_DIR.resolve()),
+        str(DEFAULT_TUTORIAL_DIR.resolve()),
     )
     now = time.time()
 
@@ -76,6 +78,10 @@ def get_cached_bucket_counts(
                 "accounts_total": cached["accounts_total"],
                 "failed_total": cached["failed_total"],
                 "inbox_total": cached["inbox_total"],
+                "gen_total": cached.get("gen_total", 0),
+                "gacha_hit_total": cached.get("gacha_hit_total", 0),
+                "gacha_norandom_total": cached.get("gacha_norandom_total", 0),
+                "tutorial_total": cached.get("tutorial_total", 0),
                 "scanning": key in _COUNTS_IN_FLIGHT,
             }
         already_running = key in _COUNTS_IN_FLIGHT
@@ -92,6 +98,7 @@ def get_cached_bucket_counts(
             g_cnt = count_dat_files_fast(DEFAULT_GEN_DIR, recursive=True)
             gh_cnt = count_dat_files_fast(DEFAULT_GACHA_HIT_DIR, recursive=True)
             gn_cnt = count_dat_files_fast(DEFAULT_GACHA_NORANDOM_DIR, recursive=True)
+            tut_cnt = count_dat_files_fast(DEFAULT_TUTORIAL_DIR, recursive=True)
             with _CACHE_LOCK:
                 _COUNTS_CACHE[key] = {
                     "accounts_total": a_cnt,
@@ -100,6 +107,7 @@ def get_cached_bucket_counts(
                     "gen_total": g_cnt,
                     "gacha_hit_total": gh_cnt,
                     "gacha_norandom_total": gn_cnt,
+                    "tutorial_total": tut_cnt,
                     "ts": time.time(),
                 }
         finally:
@@ -123,6 +131,7 @@ def get_cached_bucket_counts(
                 "gen_total": latest.get("gen_total", 0),
                 "gacha_hit_total": latest.get("gacha_hit_total", 0),
                 "gacha_norandom_total": latest.get("gacha_norandom_total", 0),
+                "tutorial_total": latest.get("tutorial_total", 0),
                 "scanning": scanning,
             }
     return {
@@ -132,12 +141,13 @@ def get_cached_bucket_counts(
         "gen_total": 0,
         "gacha_hit_total": 0,
         "gacha_norandom_total": 0,
+        "tutorial_total": 0,
         "scanning": True,
     }
 
 
 def resolve_vault_dir(bucket: str) -> Path:
-    """Resolve a named vault bucket (``accounts``, ``gen``, ``failed``, ``inbox``, ``gacha_hit``, ``gacha_norandom``, ``pes-input``)."""
+    """Resolve a named vault bucket (``accounts``, ``gen``, ``failed``, ``inbox``, ``gacha_hit``, ``gacha_norandom``, ``tutorial``, ``pes-input``)."""
     key = (bucket or "accounts").strip().lower()
     mapping = {
         "accounts": DEFAULT_OUTPUT_DIR,
@@ -146,6 +156,7 @@ def resolve_vault_dir(bucket: str) -> Path:
         "inbox": DEFAULT_INBOX_DIR,
         "gacha_hit": DEFAULT_GACHA_HIT_DIR,
         "gacha_norandom": DEFAULT_GACHA_NORANDOM_DIR,
+        "tutorial": DEFAULT_TUTORIAL_DIR,
         "pes-input": DEFAULT_PES_INPUT_DIR,
     }
     if key not in mapping:
@@ -156,7 +167,7 @@ def resolve_vault_dir(bucket: str) -> Path:
 def resolve_source_dir(source: str) -> Path:
     """Resolve a login/daily source bucket name or custom directory path."""
     key = (source or "accounts").strip().lower()
-    if key in ("accounts", "gen", "failed", "inbox", "gacha_hit", "gacha_norandom", "pes-input"):
+    if key in ("accounts", "gen", "failed", "inbox", "gacha_hit", "gacha_norandom", "tutorial", "pes-input"):
         return resolve_vault_dir(key)
     p = Path(source).expanduser()
     if not p.is_dir():
@@ -539,6 +550,7 @@ def get_vault_stats(
         str(DEFAULT_GEN_DIR.resolve()),
         str(DEFAULT_GACHA_HIT_DIR.resolve()),
         str(DEFAULT_GACHA_NORANDOM_DIR.resolve()),
+        str(DEFAULT_TUTORIAL_DIR.resolve()),
     )
     now = time.time()
 
@@ -556,6 +568,7 @@ def get_vault_stats(
     inbox_info = _inspect_dat_dir(inbox_dir)
     gacha_hit_info = _inspect_dat_dir(DEFAULT_GACHA_HIT_DIR)
     gacha_norandom_info = _inspect_dat_dir(DEFAULT_GACHA_NORANDOM_DIR)
+    tutorial_info = _inspect_dat_dir(DEFAULT_TUTORIAL_DIR)
 
     reason_counts: Dict[str, int] = {}
     for item in fail_info["items"]:
@@ -569,6 +582,7 @@ def get_vault_stats(
         "inbox_dir": str(inbox_dir),
         "gacha_hit_dir": str(DEFAULT_GACHA_HIT_DIR),
         "gacha_norandom_dir": str(DEFAULT_GACHA_NORANDOM_DIR),
+        "tutorial_dir": str(DEFAULT_TUTORIAL_DIR),
         "accounts_total": acc_info["total_files"],
         "accounts_coins": acc_info["total_coins"],
         "accounts_max_coin": acc_info["max_coin"],
@@ -582,6 +596,8 @@ def get_vault_stats(
         "gacha_hit_total": gacha_hit_info["total_files"],
         "gacha_norandom_total": gacha_norandom_info["total_files"],
         "gacha_norandom_coins": gacha_norandom_info["total_coins"],
+        "tutorial_total": tutorial_info["total_files"],
+        "tutorial_coins": tutorial_info["total_coins"],
         "fast_mode": acc_info.get("fast_mode", False) or fail_info.get("fast_mode", False),
     }
     with _CACHE_LOCK:
@@ -593,6 +609,7 @@ def get_vault_stats(
             "gen_total": res["gen_total"],
             "gacha_hit_total": res["gacha_hit_total"],
             "gacha_norandom_total": res["gacha_norandom_total"],
+            "tutorial_total": res["tutorial_total"],
             "ts": time.time(),
         }
     return res

@@ -741,6 +741,92 @@ class PesHttpClient:
             "daily_done": daily_done,
         }
 
+    def skip_tutorial(
+        self,
+        account: PesDatAccount,
+        claim_presents: bool = False,
+        claim_ads: bool = False,
+        play_daily: bool = False,
+    ) -> Dict[str, Any]:
+        """Login with an existing ``PesDatAccount`` and complete myClub entry / tutorial if not yet done."""
+        sess = self._open_session(account)
+        uid = sess["user_id"]
+        sid = sess["session_id"]
+        ac = sess["auth_code"]
+        cur_rqid = sess["rqid"] + 1
+        ei = sess["login_res"].get("entry_info") or {}
+        menu1 = sess["menu_res"] or {}
+
+        already_done = (
+            menu1.get("is_already_myclub_entry") == "YES"
+            or ei.get("is_exist_creative_team") == "YES"
+            or bool(ei.get("squad_list"))
+        )
+
+        skipped_now = False
+        if not already_done:
+            entry_payload = build_myclub_entry_payload(
+                user_id=uid,
+                session_id=sid,
+                auth_code=ac,
+                rqid=cur_rqid,
+                s_keyword=self.config.s_keyword,
+            )
+            entry_res = self._post_gate("/pes22/gate/gate_CMD_SET_MYCLUB_ENTRY_INFO.php", entry_payload)
+            if entry_res.get("result") != "NOERR":
+                raise PesApiError("CMD_SET_MYCLUB_ENTRY_INFO", str(entry_res.get("result") or "UNKNOWN"))
+            cur_rqid += 1
+            skipped_now = True
+
+        daily_done = False
+        if play_daily:
+            d_res = self.play_daily_game(uid, sid, ac, rqid=cur_rqid)
+            daily_done = bool(d_res.get("daily_done"))
+            cur_rqid += 2
+
+        ad_coins = 0
+        if claim_ads:
+            a_res = self.claim_ad_rewards(uid, sid, ac, rqid=cur_rqid)
+            ad_coins = int(a_res.get("ad_coins") or 0)
+            cur_rqid += 5
+
+        presents_claimed = 0
+        if claim_presents:
+            p_res = self.claim_presents(user_id=uid, session_id=sid, auth_code=ac, rqid=cur_rqid)
+            presents_claimed = int(p_res.get("claimed_count") or 0)
+            cur_rqid += 5
+
+        if skipped_now or play_daily or claim_ads or claim_presents:
+            final_menu = self.get_mainmenu(uid, sid, ac, rqid=cur_rqid, is_first="YES" if skipped_now else "NO")
+            if final_menu.get("result") != "NOERR":
+                raise PesApiError("CMD_GET_MAINMENU_INFO", str(final_menu.get("result") or "UNKNOWN"))
+            coins = int((final_menu.get("coin_info") or menu1.get("coin_info") or {}).get("coin") or 0)
+            gp = int(final_menu.get("gp") if final_menu.get("gp") is not None else sess["gp"])
+        else:
+            coins = int(sess["coins"])
+            gp = int(sess["gp"])
+
+        updated = PesDatAccount(
+            auth_code=ac,
+            user_code=account.user_code,
+            user_id=uid,
+            version=account.version,
+            file_path=account.file_path,
+            coin=coins,
+        )
+        return {
+            "account": updated,
+            "user_code": account.user_code,
+            "user_id": uid,
+            "already_done": already_done,
+            "skipped_now": skipped_now,
+            "coins": coins,
+            "ad_coins": ad_coins,
+            "gp": gp,
+            "presents_claimed": presents_claimed,
+            "daily_done": daily_done,
+        }
+
     def get_team_players(self, account: PesDatAccount) -> Dict[str, Any]:
         """Login with ``account`` and return resolved squad/club player list."""
         self.ensure_ready()

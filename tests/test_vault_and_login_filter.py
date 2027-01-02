@@ -22,10 +22,11 @@ from fastapi.testclient import TestClient
 from pes_api import cli, server
 from pes_api.client import pes_http, player_db
 from pes_api.client.pes_http import PesApiError, PesHttpClient, ProtocolConfig, classify_konami_result
-from pes_api.flows import dat_vault, gacha_runner, reroll_runner, team_checker, team_render
+from pes_api.flows import dat_vault, gacha_runner, reroll_runner, team_checker, team_render, tutorial_runner
 from pes_api.flows.gacha_runner import GachaManager, GachaRunConfig
 from pes_api.flows.reroll_runner import DailyConfig, DailyManager, RerollConfig, RerollManager
 from pes_api.flows.team_checker import TeamCheckManager, TeamScanConfig
+from pes_api.flows.tutorial_runner import TutorialSkipManager
 from pes_api.models.dat_account import PesDatAccount
 
 
@@ -77,6 +78,7 @@ class TestDatVaultAndFiltering(unittest.TestCase):
         self.gen_dir = self.base / "accounts_gen"
         self.gacha_hit_dir = self.base / "accounts_gacha_hit"
         self.gacha_norandom_dir = self.base / "accounts_gacha_norandom"
+        self.tutorial_dir = self.base / "turtoral-dat"
         self.failed_dir = self.base / "accounts_failed"
         self.inbox_dir = self.base / "accounts_inbox"
         self.pes_input_dir = self.base / "pes_input"
@@ -88,6 +90,7 @@ class TestDatVaultAndFiltering(unittest.TestCase):
             patch.object(dat_vault, "DEFAULT_GEN_DIR", self.gen_dir),
             patch.object(dat_vault, "DEFAULT_GACHA_HIT_DIR", self.gacha_hit_dir),
             patch.object(dat_vault, "DEFAULT_GACHA_NORANDOM_DIR", self.gacha_norandom_dir),
+            patch.object(dat_vault, "DEFAULT_TUTORIAL_DIR", self.tutorial_dir),
             patch.object(dat_vault, "DEFAULT_FAILED_DIR", self.failed_dir),
             patch.object(dat_vault, "DEFAULT_INBOX_DIR", self.inbox_dir),
             patch.object(dat_vault, "DEFAULT_PES_INPUT_DIR", self.pes_input_dir),
@@ -538,6 +541,7 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
         self.inbox_dir = self.base / "accounts_inbox"
         self.gacha_hit_dir = self.base / "accounts_gacha_hit"
         self.gacha_norandom_dir = self.base / "accounts_gacha_norandom"
+        self.tutorial_dir = self.base / "turtoral-dat"
         self.proxy_file = self.base / "proxy.txt"
         self.proxy_file.write_text("127.0.0.1:8081:u:p\n127.0.0.2:8082:u:p\n127.0.0.3:8083:u:p\n", encoding="utf-8")
         self.team_cache = self.base / "team_cache.json"
@@ -552,6 +556,11 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             patch.object(dat_vault, "DEFAULT_INBOX_DIR", self.inbox_dir),
             patch.object(dat_vault, "DEFAULT_GACHA_HIT_DIR", self.gacha_hit_dir),
             patch.object(dat_vault, "DEFAULT_GACHA_NORANDOM_DIR", self.gacha_norandom_dir),
+            patch.object(dat_vault, "DEFAULT_TUTORIAL_DIR", self.tutorial_dir),
+            patch.object(tutorial_runner, "DEFAULT_TUTORIAL_DIR", self.tutorial_dir),
+            patch.object(tutorial_runner, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(tutorial_runner, "DEFAULT_GEN_DIR", self.gen_dir),
+            patch.object(tutorial_runner, "DEFAULT_INBOX_DIR", self.inbox_dir),
             patch.object(team_checker, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
             patch.object(team_checker, "DEFAULT_GEN_DIR", self.gen_dir),
             patch.object(team_checker, "DEFAULT_INBOX_DIR", self.inbox_dir),
@@ -1274,6 +1283,104 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             self.assertIsNone(team_render._get_resized_card(miss_pid, 185))
             self.assertIsNone(team_render._download_card_image(miss_pid, cache_dir=cache_dir))
             self.assertEqual(fake_sess.get.call_count, 1)
+
+    def test_tutorial_skip_flow_uploaded_and_folder_to_turtoral_dat(self) -> None:
+        raw_dir = self.base / "raw_tut_ids"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        acc_new, b_new = _make_dat("TUTNEW1", 1001, auth_code="a-new")
+        acc_new.save(raw_dir, "TUTNEW1.dat")
+        acc_done, b_done = _make_dat("TUTOLD2", 1002, auth_code="a-old")
+        acc_up, b_up = _make_dat("TUTUP03", 1003, auth_code="a-up")
+
+        entry_calls: list[int] = []
+
+        def fake_post(_self, _path: str, payload: dict) -> dict:
+            msg = payload["msgid"]
+            uid = int(payload.get("user_id") or 0)
+            if msg == "CMD_LOGIN":
+                is_done = uid == 1002
+                return {
+                    "result": "NOERR",
+                    "session_id": f"s-{uid}",
+                    "auth_code": f"refreshed-{uid}",
+                    "entry_info": {
+                        "is_exist_creative_team": "YES" if is_done else "NO",
+                        "squad_list": [{"squad_id": 1}] if is_done else [],
+                    },
+                }
+            if msg == "CMD_GET_MAINMENU_INFO":
+                is_done = uid == 1002 or uid in entry_calls
+                return {
+                    "result": "NOERR",
+                    "is_already_myclub_entry": "YES" if is_done else "NO",
+                    "coin_info": {"coin": 150 if uid == 1001 else 50},
+                    "gp": 20000,
+                }
+            if msg == "CMD_SET_MYCLUB_ENTRY_INFO":
+                entry_calls.append(uid)
+                return {"result": "NOERR", "entry_info": {"is_exist_creative_team": "YES", "squad_list": [{"squad_id": 1}]}}
+            raise AssertionError(f"Unexpected command: {msg}")
+
+        with (
+            patch.object(ProtocolConfig, "load", return_value=MagicMock(is_ready=True)),
+            patch.object(PesHttpClient, "_post_gate", fake_post),
+            patch.object(server, "tutorial_manager", TutorialSkipManager()),
+        ):
+            client = TestClient(server.app)
+
+            # 1) Folder mode with move_from_source=True -> TUTNEW1 moved from raw_dir to turtoral-dat/
+            r1 = client.post("/api/tutorial/start", json={
+                "source": "custom",
+                "folder_path": str(raw_dir),
+                "workers": 2,
+                "use_proxy": False,
+                "move_from_source": True,
+            })
+            self.assertEqual(r1.status_code, 200)
+            deadline = time.time() + 10
+            st1 = {}
+            while time.time() < deadline:
+                st1 = client.get("/api/tutorial/state").json()
+                if not st1["running"]:
+                    break
+                time.sleep(0.05)
+            self.assertFalse(st1["running"])
+            self.assertEqual(st1["skipped_count"], 1)
+            self.assertEqual(st1["already_done_count"], 0)
+            self.assertFalse((raw_dir / "TUTNEW1.dat").exists())
+            self.assertTrue((self.tutorial_dir / "[150]-TUTNEW1.dat").is_file())
+
+            # 2) Uploaded mode (.dat drop) with 1 fresh + 1 already-done account
+            r2 = client.post("/api/tutorial/start", json={
+                "source": "uploaded",
+                "workers": 2,
+                "use_proxy": False,
+                "uploaded_items": [
+                    {"filename": "TUTOLD2.dat", "content_b64": base64.b64encode(b_done).decode("ascii")},
+                    {"filename": "TUTUP03.dat", "content_b64": base64.b64encode(b_up).decode("ascii")},
+                ],
+            })
+            self.assertEqual(r2.status_code, 200)
+            deadline = time.time() + 10
+            st2 = {}
+            while time.time() < deadline:
+                st2 = client.get("/api/tutorial/state").json()
+                if not st2["running"]:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(st2["skipped_count"], 1)
+            self.assertEqual(st2["already_done_count"], 1)
+            self.assertEqual(st2["fail_count"], 0)
+            self.assertEqual(set(entry_calls), {1001, 1003})
+            self.assertTrue((self.tutorial_dir / "[50]-TUTOLD2.dat").is_file())
+            self.assertTrue((self.tutorial_dir / "[50]-TUTUP03.dat").is_file())
+            self.assertEqual(dat_vault.resolve_vault_dir("tutorial"), self.tutorial_dir)
+
+            # 3) Export ZIP from tutorial endpoint
+            r_zip = client.get("/api/tutorial/export-zip")
+            self.assertEqual(r_zip.status_code, 200)
+            with zipfile.ZipFile(io.BytesIO(r_zip.content), "r") as zf:
+                self.assertEqual(set(zf.namelist()), {"[50]-TUTOLD2.dat", "[50]-TUTUP03.dat"})
 
 
 if __name__ == "__main__":
