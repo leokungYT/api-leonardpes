@@ -15,6 +15,7 @@ from ..client.pes_http import PesHttpClient, ProtocolConfig
 from ..models.dat_account import PesDatAccount
 
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[2] / "accounts"
+DEFAULT_GEN_DIR = Path(__file__).resolve().parents[2] / "accounts_gen"
 DEFAULT_PES_INPUT_DIR = Path(r"C:\Users\leoku\Downloads\api-pes\pes\input-id")
 
 

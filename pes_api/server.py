@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from . import __version__
@@ -63,6 +63,7 @@ from .flows.team_checker import (
     sync_player_index_from_server,
 )
 from .flows.team_render import (
+    CaptureBatchManager,
     get_team_entry_for_render,
     render_team_batch_images,
     render_team_showcase_png,
@@ -82,6 +83,7 @@ daily_manager = DailyManager()
 folder_import_manager = FolderImportManager()
 team_manager = TeamCheckManager()
 gacha_manager = GachaManager()
+capture_batch_manager = CaptureBatchManager()
 
 
 class CreateIdRequest(BaseModel):
@@ -150,6 +152,9 @@ def reroll_state():
     snap["accounts_total"] = counts["accounts_total"]
     snap["failed_total"] = counts["failed_total"]
     snap["inbox_total"] = counts["inbox_total"]
+    snap["gen_total"] = counts.get("gen_total", 0)
+    snap["gacha_hit_total"] = counts.get("gacha_hit_total", 0)
+    snap["gacha_norandom_total"] = counts.get("gacha_norandom_total", 0)
     snap["vault_scanning"] = counts["scanning"]
     return snap
 
@@ -178,6 +183,9 @@ def daily_state():
     snap["accounts_total"] = counts["accounts_total"]
     snap["failed_total"] = counts["failed_total"]
     snap["inbox_total"] = counts["inbox_total"]
+    snap["gen_total"] = counts.get("gen_total", 0)
+    snap["gacha_hit_total"] = counts.get("gacha_hit_total", 0)
+    snap["gacha_norandom_total"] = counts.get("gacha_norandom_total", 0)
     snap["vault_scanning"] = counts["scanning"]
     return snap
 
@@ -759,6 +767,42 @@ def team_capture_batch(req: TeamCaptureBatchRequest):
     )
 
 
+@app.post("/api/team/capture-job/start")
+def team_capture_job_start(req: TeamCaptureBatchRequest):
+    try:
+        capture_batch_manager.start(
+            req.user_codes,
+            card_types=req.card_types or None,
+            target_ids=req.target_ids or None,
+            max_cards=req.max_cards,
+            cols=req.cols,
+            mode=req.mode,
+        )
+        return {"status": "started"}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/team/capture-job/state")
+def team_capture_job_state():
+    return capture_batch_manager.snapshot()
+
+
+@app.get("/api/team/capture-job/download")
+def team_capture_job_download():
+    try:
+        zp, fname = capture_batch_manager.get_download_info()
+        return FileResponse(
+            path=str(zp),
+            media_type="application/zip",
+            filename=fname,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @app.get("/api/team/accounts")
 def team_accounts(search: str = "", page: int = 1, page_size: int = 50, card_types: str = "", skip_empty: bool = False):
     return list_accounts_with_teams(
@@ -940,4 +984,32 @@ def gacha_export_hit_zip():
         content=data,
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="pes_gacha_hits.zip"'},
+    )
+
+
+@app.get("/api/gacha/export-norandom-zip")
+def gacha_export_norandom_zip():
+    data = gacha_manager.export_norandom_zip_bytes()
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="pes_gacha_norandom.zip"'},
+    )
+
+
+@app.get("/api/gacha/export-hit-bundle-zip")
+def gacha_export_hit_bundle_zip():
+    codes, dat_files_map, hit_names_map = gacha_manager.get_hit_bundle_inputs()
+    if not codes:
+        raise HTTPException(status_code=404, detail="ยังไม่มีไอดีที่ได้ตัวแรร์ (HIT)")
+    res = render_team_batch_images(
+        codes,
+        mode="bundle_zip",
+        dat_bytes_map=dat_files_map,
+        hit_names_map=hit_names_map,
+    )
+    return Response(
+        content=res["zip_bytes"],
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="pes_gacha_hit_dat_png.zip"'},
     )

@@ -22,9 +22,9 @@ from fastapi.testclient import TestClient
 from pes_api import cli, server
 from pes_api.client import pes_http, player_db
 from pes_api.client.pes_http import PesApiError, PesHttpClient, ProtocolConfig, classify_konami_result
-from pes_api.flows import dat_vault, gacha_runner, reroll_runner, team_checker
+from pes_api.flows import dat_vault, gacha_runner, reroll_runner, team_checker, team_render
 from pes_api.flows.gacha_runner import GachaManager, GachaRunConfig
-from pes_api.flows.reroll_runner import DailyConfig, DailyManager
+from pes_api.flows.reroll_runner import DailyConfig, DailyManager, RerollConfig, RerollManager
 from pes_api.flows.team_checker import TeamCheckManager, TeamScanConfig
 from pes_api.models.dat_account import PesDatAccount
 
@@ -74,6 +74,9 @@ class TestDatVaultAndFiltering(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
         self.accounts_dir = self.base / "accounts"
+        self.gen_dir = self.base / "accounts_gen"
+        self.gacha_hit_dir = self.base / "accounts_gacha_hit"
+        self.gacha_norandom_dir = self.base / "accounts_gacha_norandom"
         self.failed_dir = self.base / "accounts_failed"
         self.inbox_dir = self.base / "accounts_inbox"
         self.pes_input_dir = self.base / "pes_input"
@@ -82,10 +85,14 @@ class TestDatVaultAndFiltering(unittest.TestCase):
 
         self.patches = [
             patch.object(dat_vault, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(dat_vault, "DEFAULT_GEN_DIR", self.gen_dir),
+            patch.object(dat_vault, "DEFAULT_GACHA_HIT_DIR", self.gacha_hit_dir),
+            patch.object(dat_vault, "DEFAULT_GACHA_NORANDOM_DIR", self.gacha_norandom_dir),
             patch.object(dat_vault, "DEFAULT_FAILED_DIR", self.failed_dir),
             patch.object(dat_vault, "DEFAULT_INBOX_DIR", self.inbox_dir),
             patch.object(dat_vault, "DEFAULT_PES_INPUT_DIR", self.pes_input_dir),
             patch.object(reroll_runner, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(reroll_runner, "DEFAULT_GEN_DIR", self.gen_dir),
             patch.object(reroll_runner, "DEFAULT_FAILED_DIR", self.failed_dir),
             patch.object(reroll_runner, "DEFAULT_INBOX_DIR", self.inbox_dir),
             patch.object(reroll_runner, "DEFAULT_PES_INPUT_DIR", self.pes_input_dir),
@@ -527,6 +534,10 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.accounts_dir = self.base / "accounts"
         self.accounts_dir.mkdir(parents=True, exist_ok=True)
+        self.gen_dir = self.base / "accounts_gen"
+        self.inbox_dir = self.base / "accounts_inbox"
+        self.gacha_hit_dir = self.base / "accounts_gacha_hit"
+        self.gacha_norandom_dir = self.base / "accounts_gacha_norandom"
         self.proxy_file = self.base / "proxy.txt"
         self.proxy_file.write_text("127.0.0.1:8081:u:p\n127.0.0.2:8082:u:p\n127.0.0.3:8083:u:p\n", encoding="utf-8")
         self.team_cache = self.base / "team_cache.json"
@@ -535,12 +546,25 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
 
         self.patches = [
             patch.object(reroll_runner, "DEFAULT_PROXY_FILE", self.proxy_file),
+            patch.object(reroll_runner, "DEFAULT_GEN_DIR", self.gen_dir),
+            patch.object(dat_vault, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(dat_vault, "DEFAULT_GEN_DIR", self.gen_dir),
+            patch.object(dat_vault, "DEFAULT_INBOX_DIR", self.inbox_dir),
+            patch.object(dat_vault, "DEFAULT_GACHA_HIT_DIR", self.gacha_hit_dir),
+            patch.object(dat_vault, "DEFAULT_GACHA_NORANDOM_DIR", self.gacha_norandom_dir),
             patch.object(team_checker, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(team_checker, "DEFAULT_GEN_DIR", self.gen_dir),
+            patch.object(team_checker, "DEFAULT_GACHA_HIT_DIR", self.gacha_hit_dir),
+            patch.object(team_checker, "DEFAULT_GACHA_NORANDOM_DIR", self.gacha_norandom_dir),
             patch.object(team_checker, "DEFAULT_TEAM_CACHE", self.team_cache),
             patch.object(team_checker, "_TEAM_MEM_CACHE", None),
             patch.object(team_checker, "_TEAM_DIRTY", False),
             patch.object(team_checker, "_TEAM_LAST_FLUSH", 0.0),
             patch.object(gacha_runner, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(gacha_runner, "DEFAULT_GEN_DIR", self.gen_dir),
+            patch.object(gacha_runner, "DEFAULT_INBOX_DIR", self.inbox_dir),
+            patch.object(gacha_runner, "DEFAULT_GACHA_HIT_DIR", self.gacha_hit_dir),
+            patch.object(gacha_runner, "DEFAULT_GACHA_NORANDOM_DIR", self.gacha_norandom_dir),
             patch.object(gacha_runner, "DEFAULT_GACHA_LAST_RUN", self.base / "gacha_last_run.json"),
             patch.object(player_db, "DEFAULT_PLAYER_CACHE", self.player_cache),
             patch.object(player_db, "DEFAULT_PLAYER_INDEX", self.player_index),
@@ -789,7 +813,17 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
                     time.sleep(0.05)
 
             self.assertEqual(scan_calls, [])
-            self.assertEqual(tmgr.snapshot()["matched_count"], 2)  # GACHIT + OTHERID
+            # GACHIT was separated into accounts_gacha_hit/, leaving OTHERID (EPIC) + GACMISS (NORMAL) in accounts/
+            self.assertEqual(tmgr.snapshot()["matched_count"], 1)
+            self.assertEqual(len(list(self.gacha_hit_dir.glob("*-GACHIT.dat"))), 1)
+            with patch.object(team_render, "_download_card_image", return_value=None):
+                r_bundle = client.get("/api/gacha/export-hit-bundle-zip")
+                self.assertEqual(r_bundle.status_code, 200)
+                with zipfile.ZipFile(io.BytesIO(r_bundle.content), "r") as zf_b:
+                    b_names = set(zf_b.namelist())
+                    self.assertIn("hits.txt", b_names)
+                    self.assertTrue(any(n.endswith("GACHIT/C0_Target Legend_GACHIT.png") or (n.endswith("GACHIT.png") and "/" in n) for n in b_names))
+                    self.assertTrue(any(n.endswith("GACHIT.dat") and "/" in n for n in b_names))
 
     def test_sync_player_index_supports_columnar_and_list_payloads(self) -> None:
         columnar_payload = {
@@ -933,12 +967,28 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
         snap = gmgr.snapshot()
         self.assertEqual(snap["fail_count"], 0)
         self.assertEqual(snap["skip_count"], 1)
+        self.assertEqual(snap["norandom_count"], 1)
+        self.assertEqual(snap["norandom_codes"], ["SKIP01"])
         self.assertEqual(snap["spins_total"], 1)
         self.assertEqual(snap["spun_codes"], ["SPIN02"])
+        self.assertEqual(snap["hit_codes"], ["SPIN02"])
         self.assertFalse(old_path.exists())
         self.assertFalse(old_spin_path.exists())
-        self.assertTrue((self.accounts_dir / "[0]-SKIP01.dat").is_file())
-        self.assertTrue((self.accounts_dir / "[0]-SPIN02.dat").is_file())
+        # SKIP01 (0 spins) moved to accounts_gacha_norandom/[0]-SKIP01.dat
+        self.assertTrue((self.gacha_norandom_dir / "[0]-SKIP01.dat").is_file())
+        # SPIN02 (HIT) moved to accounts_gacha_hit/[0]-...-SPIN02.dat + hits.txt
+        hit_files = list(self.gacha_hit_dir.glob("*-SPIN02.dat"))
+        self.assertEqual(len(hit_files), 1)
+        self.assertTrue((self.gacha_hit_dir / "hits.txt").is_file())
+        hits_txt = (self.gacha_hit_dir / "hits.txt").read_text(encoding="utf-8")
+        self.assertIn("SPIN02", hits_txt)
+
+        # Verify norandom ZIP & HIT ZIP exports
+        with zipfile.ZipFile(io.BytesIO(gmgr.export_norandom_zip_bytes()), "r") as zf_nr:
+            self.assertEqual(zf_nr.namelist(), ["[0]-SKIP01.dat"])
+        with zipfile.ZipFile(io.BytesIO(gmgr.export_hit_zip_bytes()), "r") as zf_hit:
+            self.assertIn("hits.txt", zf_hit.namelist())
+            self.assertTrue(any(n.endswith("-SPIN02.dat") for n in zf_hit.namelist()))
 
     def test_gacha_saved_config_lifecycle(self) -> None:
         cfg_file = self.base / "gacha_config.json"
@@ -990,6 +1040,65 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             r_after = client.get("/api/gacha/config")
             self.assertEqual(r_after.status_code, 200)
             self.assertEqual(r_after.json(), {"saved": False, "config": None})
+
+    def test_reroll_saves_to_accounts_gen_and_capture_bundle_job(self) -> None:
+        # 1) RerollManager must save created IDs into accounts_gen/ (not accounts/)
+        acc_gen = PesDatAccount(auth_code="gen-auth-1", user_code="GEN001", user_id=701, coin=150)
+        rmgr = RerollManager()
+        with (
+            patch.object(ProtocolConfig, "load", return_value=MagicMock(is_ready=True)),
+            patch.object(PesHttpClient, "create_id", return_value=acc_gen),
+        ):
+            rmgr.start(RerollConfig(target_count=1, workers=1, use_proxy=False))
+            deadline = time.time() + 10
+            while rmgr.running and time.time() < deadline:
+                time.sleep(0.05)
+
+        self.assertEqual(rmgr.snapshot()["success_count"], 1)
+        self.assertTrue((self.gen_dir / "[150]-GEN001.dat").is_file())
+        self.assertFalse((self.accounts_dir / "[150]-GEN001.dat").exists())
+        self.assertEqual(dat_vault.resolve_vault_dir("gen"), self.gen_dir)
+
+        # 2) CaptureBatchManager bundle_zip produces paired .dat + .png + hits.txt without hanging
+        team_checker._save_team_entry({
+            "user_code": "GEN001",
+            "coins": 150,
+            "gp": 20000,
+            "total_players": 1,
+            "special_count": 1,
+            "players": [{"id": 89138556575063, "name": "Lionel Messi", "ovr": 107, "stars": 5, "type": "BIG_TIME"}],
+        }, flush_now=True)
+
+        with (
+            patch.object(team_render, "_download_card_image", return_value=None),
+            patch.object(server, "capture_batch_manager", team_render.CaptureBatchManager()),
+        ):
+            client = TestClient(server.app)
+            r_start = client.post("/api/team/capture-job/start", json={
+                "user_codes": ["GEN001"],
+                "card_types": ["BIG_TIME"],
+                "mode": "bundle_zip",
+            })
+            self.assertEqual(r_start.status_code, 200)
+            deadline = time.time() + 10
+            st = {}
+            while time.time() < deadline:
+                st = client.get("/api/team/capture-job/state").json()
+                if not st["running"]:
+                    break
+                time.sleep(0.05)
+            self.assertFalse(st["running"])
+            self.assertTrue(st["download_ready"])
+            self.assertEqual(st["error"], "")
+
+            r_dl = client.get("/api/team/capture-job/download")
+            self.assertEqual(r_dl.status_code, 200)
+            with zipfile.ZipFile(io.BytesIO(r_dl.content), "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("hits.txt", names)
+                self.assertIn("C150_Lionel Messi_GEN001/C150_Lionel Messi_GEN001.png", names)
+                self.assertIn("C150_Lionel Messi_GEN001/C150_Lionel Messi_GEN001.dat", names)
+                self.assertIn("GEN001", zf.read("C150_Lionel Messi_GEN001/C150_Lionel Messi_GEN001.dat").decode("utf-8"))
 
 
 if __name__ == "__main__":

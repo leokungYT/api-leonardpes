@@ -23,8 +23,12 @@ from ..client.player_db import (
     sync_player_index_from_server,
 )
 from ..models.dat_account import PesDatAccount, has_any_dat_file, iter_dat_files
-from .dat_vault import list_vault_items
-from .id_creator import DEFAULT_OUTPUT_DIR
+from .dat_vault import (
+    DEFAULT_GACHA_HIT_DIR,
+    DEFAULT_GACHA_NORANDOM_DIR,
+    list_vault_items,
+)
+from .id_creator import DEFAULT_GEN_DIR, DEFAULT_OUTPUT_DIR
 from .reroll_runner import load_proxies_text, parse_proxy_lines
 
 DEFAULT_TEAM_CACHE = Path(__file__).resolve().parents[1] / "team_cache.json"
@@ -533,17 +537,26 @@ def list_accounts_with_teams(
 
 
 def find_dat_by_user_code(user_code: str, root: Optional[Path] = None) -> Optional[Path]:
-    """Find a ``.dat`` file matching ``user_code`` inside ``root`` (recursive)."""
-    target_root = root if root is not None else DEFAULT_OUTPUT_DIR
+    """Find a ``.dat`` file matching ``user_code`` inside ``root`` (or across vault buckets when ``root`` is None)."""
     code = (user_code or "").strip().upper()
-    if not code or not target_root.is_dir():
+    if not code:
         return None
-    exact = target_root / f"{code}.dat"
-    if exact.is_file():
-        return exact
-    for p in iter_dat_files(target_root, recursive=True, sort=False):
-        if code in p.stem.upper():
-            return p
+    roots = [root] if root is not None else [
+        DEFAULT_OUTPUT_DIR,
+        DEFAULT_GACHA_HIT_DIR,
+        DEFAULT_GEN_DIR,
+        DEFAULT_INBOX_DIR_REF := (DEFAULT_OUTPUT_DIR.parent / "accounts_inbox"),
+        DEFAULT_GACHA_NORANDOM_DIR,
+    ]
+    for target_root in roots:
+        if not target_root.is_dir():
+            continue
+        exact = target_root / f"{code}.dat"
+        if exact.is_file():
+            return exact
+        for p in iter_dat_files(target_root, recursive=True, sort=False):
+            if code in p.stem.upper():
+                return p
     return None
 
 

@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import io
+import os
+import re
+import tempfile
 import threading
+import time
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import requests
 from PIL import Image, ImageDraw, ImageFont
@@ -17,6 +22,7 @@ from .team_checker import (
     _load_team_cache,
     check_single_team,
     filter_players_by_criteria,
+    find_dat_by_user_code,
     normalize_card_type,
 )
 
@@ -24,9 +30,13 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 TEMPLATE_PNG = Path(__file__).resolve().parents[1] / "assets" / "pes_players_template.png"
 DEFAULT_CARD_IMG_CACHE = Path(__file__).resolve().parents[1] / "card_img_cache"
 DEFAULT_EXPORT_IMG_DIR = BASE_DIR / "exports" / "team_cards"
-_IMG_MEM_CACHE: Dict[int, Optional[Image.Image]] = {}
+_IMG_MEM_CACHE: Dict[int, Image.Image] = {}
+_CARD_RESIZED_CACHE: Dict[Tuple[int, int], Image.Image] = {}
 _IMG_LOCK = threading.Lock()
+_TEMPLATE_LOCK = threading.Lock()
 _TEMPLATE_CACHE: Optional[Image.Image] = None
+_HTTP_LOCAL = threading.local()
+_SAFE_NAME_RE = re.compile(r'[\\/:*?"<>|\r\n\t]+')
 
 # Measured directly on pes_players_template.png (960x540)
 _COL_X = (183, 337, 492, 647)
@@ -47,6 +57,7 @@ _FONT_CANDIDATES_REG = [
 ]
 
 
+@lru_cache(maxsize=16)
 def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = _FONT_CANDIDATES_BOLD if bold else _FONT_CANDIDATES_REG
     for fp in candidates:
@@ -60,15 +71,25 @@ def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFo
 
 def _get_template() -> Image.Image:
     global _TEMPLATE_CACHE
-    if _TEMPLATE_CACHE is None:
-        if not TEMPLATE_PNG.is_file():
-            raise FileNotFoundError(f"Template image not found: {TEMPLATE_PNG}")
-        with Image.open(TEMPLATE_PNG) as im:
-            _TEMPLATE_CACHE = im.convert("RGBA")
-    return _TEMPLATE_CACHE.copy()
+    with _TEMPLATE_LOCK:
+        if _TEMPLATE_CACHE is None:
+            if not TEMPLATE_PNG.is_file():
+                raise FileNotFoundError(f"Template image not found: {TEMPLATE_PNG}")
+            with Image.open(TEMPLATE_PNG) as im:
+                _TEMPLATE_CACHE = im.convert("RGBA")
+        return _TEMPLATE_CACHE.copy()
 
 
-def _download_card_image(pid: int, cache_dir: Path = DEFAULT_CARD_IMG_CACHE, timeout: int = 8) -> Optional[Image.Image]:
+def _get_http_session() -> requests.Session:
+    sess = getattr(_HTTP_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update({"User-Agent": "Mozilla/5.0"})
+        _HTTP_LOCAL.session = sess
+    return sess
+
+
+def _download_card_image(pid: int, cache_dir: Path = DEFAULT_CARD_IMG_CACHE, timeout: int = 6) -> Optional[Image.Image]:
     with _IMG_LOCK:
         if pid in _IMG_MEM_CACHE:
             return _IMG_MEM_CACHE[pid]
@@ -87,22 +108,54 @@ def _download_card_image(pid: int, cache_dir: Path = DEFAULT_CARD_IMG_CACHE, tim
     if img is None:
         url = f"https://efimg.com/efootballhub22/images/player_cards/{pid}_l.png"
         try:
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
+            r = _get_http_session().get(url, timeout=timeout)
             if r.status_code == 200 and len(r.content) > 200:
                 with Image.open(io.BytesIO(r.content)) as im:
                     img = im.convert("RGBA")
-                tmp = local_file.with_suffix(".tmp")
-                tmp.write_bytes(r.content)
-                tmp.replace(local_file)
+                fd, tmp_path = tempfile.mkstemp(dir=str(cache_dir), suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "wb") as fh:
+                        fh.write(r.content)
+                    os.replace(tmp_path, local_file)
+                except BaseException:
+                    if os.path.exists(tmp_path):
+                        try:
+                            os.remove(tmp_path)
+                        except OSError:
+                            pass
         except Exception:
             img = None
 
-    with _IMG_LOCK:
-        _IMG_MEM_CACHE[pid] = img
+    if img is not None:
+        with _IMG_LOCK:
+            _IMG_MEM_CACHE[pid] = img
     return img
 
 
-def prefetch_card_images(pids: Iterable[int], max_workers: int = 12) -> None:
+def _get_resized_card(pid: int, max_h: int) -> Optional[Image.Image]:
+    if pid <= 0 or max_h <= 0:
+        return None
+    key = (pid, max_h)
+    with _IMG_LOCK:
+        cached = _CARD_RESIZED_CACHE.get(key)
+        if cached is not None:
+            return cached
+    base_im = _download_card_image(pid)
+    if base_im is None:
+        return None
+    with _IMG_LOCK:
+        full = _CARD_RESIZED_CACHE.get((pid, _CARD_H))
+        if full is None:
+            full = base_im.resize((_CARD_W, _CARD_H), Image.Resampling.LANCZOS)
+            _CARD_RESIZED_CACHE[(pid, _CARD_H)] = full
+        if max_h < _CARD_H:
+            cropped = full.crop((0, 0, _CARD_W, max_h))
+            _CARD_RESIZED_CACHE[key] = cropped
+            return cropped
+        return full
+
+
+def prefetch_card_images(pids: Iterable[int], max_workers: int = 16) -> None:
     unique = [int(p) for p in set(pids) if int(p) > 0]
     if not unique:
         return
@@ -146,12 +199,56 @@ def _select_showcase_players(
     return sorted_all[:max_cards]
 
 
+def _sanitize_file_part(text: str) -> str:
+    cleaned = _SAFE_NAME_RE.sub("_", str(text or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._-+")
+    return cleaned
+
+
+def _build_bundle_base_name(
+    entry: Dict[str, Any],
+    card_types: Optional[List[str]] = None,
+    target_ids: Optional[List[int]] = None,
+    hit_names_override: Optional[List[str]] = None,
+) -> Tuple[str, str]:
+    """Return ``(base_filename, matched_names_summary)`` for paired ``.dat`` + ``.png`` export."""
+    code = str(entry.get("user_code") or "UNKNOWN").strip().upper()
+    coins = int(entry.get("coins") or 0)
+    players = entry.get("players") or []
+    if hit_names_override:
+        raw_names = [re.sub(r"\(\d+\)$", "", n).strip() for n in hit_names_override if n]
+        summary_txt = ", ".join(hit_names_override)
+    else:
+        matched = filter_players_by_criteria(players, card_types=card_types, target_ids=target_ids) if (card_types or target_ids) else []
+        if not matched:
+            matched = _select_showcase_players(players, card_types=card_types, target_ids=target_ids, max_cards=4)
+        raw_names = [str(p.get("name") or "").strip() for p in matched if str(p.get("name") or "").strip()]
+        summary_txt = ", ".join(f"{p.get('name', '?')} ({p.get('ovr', 0)})" for p in matched[:6])
+
+    seen: set[str] = set()
+    clean_parts: List[str] = []
+    for nm in raw_names:
+        s = _sanitize_file_part(nm)
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            clean_parts.append(s[:32])
+            if len(clean_parts) >= 4:
+                break
+    joined = "+".join(clean_parts)
+    if len(joined) > 96:
+        joined = joined[:96].rstrip(" ._-+")
+    base = f"C{coins}_{joined}_{code}" if joined else f"C{coins}_{code}"
+    return base, (summary_txt or "-")
+
+
 def render_team_showcase_png(
     entry: Dict[str, Any],
     card_types: Optional[List[str]] = None,
     target_ids: Optional[List[int]] = None,
     max_cards: int = 12,
     cols: int = 4,
+    skip_prefetch: bool = False,
+    compress_level: int = 3,
 ) -> Tuple[str, bytes]:
     """Composite team cards, Coins, GP, and Capacity onto the exact eFootball template PNG."""
     code = str(entry.get("user_code") or "UNKNOWN").strip().upper()
@@ -165,7 +262,8 @@ def render_team_showcase_png(
         max_cards=12,
     )
 
-    prefetch_card_images(int(p.get("id") or 0) for p in players)
+    if not skip_prefetch:
+        prefetch_card_images(int(p.get("id") or 0) for p in players)
 
     canvas = _get_template()
     draw = ImageDraw.Draw(canvas)
@@ -174,15 +272,12 @@ def render_team_showcase_png(
     f_num = _load_font(17, bold=False)
     f_cap = _load_font(16, bold=False)
 
-    # Erase template Coins ("0") and draw live Coins
     draw.rectangle([58, 6, 195, 36], fill=(0, 0, 0, 255))
     draw.text((61, 10), f"{coins:,}", font=f_num, fill=(242, 242, 242, 255))
 
-    # Erase template GP ("20,000") and draw live GP
     draw.rectangle([254, 6, 460, 36], fill=(0, 0, 0, 255))
     draw.text((257, 10), f"{gp:,}", font=f_num, fill=(242, 242, 242, 255))
 
-    # Erase template Capacity ("Capacity: 24/500") and draw live Capacity
     draw.rectangle([718, 6, 882, 36], fill=(0, 0, 0, 255))
     draw.text((726, 11), f"Capacity: {total_players}/500", font=f_cap, fill=(242, 242, 242, 255))
 
@@ -200,48 +295,41 @@ def render_team_showcase_png(
             continue
 
         if idx >= len(players):
-            # Cover unused template placeholder card with dark bg match
             draw.rectangle([x, y, x + _CARD_W, y + max_h], fill=(2, 4, 18, 255))
             continue
 
         pl = players[idx]
         pid = int(pl.get("id") or 0)
-        card_im = _download_card_image(pid) if pid > 0 else None
+        card_im = _get_resized_card(pid, max_h) if pid > 0 else None
         if card_im is not None:
-            resized = card_im.resize((_CARD_W, _CARD_H), Image.Resampling.LANCZOS)
-            if max_h < _CARD_H:
-                resized = resized.crop((0, 0, _CARD_W, max_h))
-            canvas.alpha_composite(resized, (x, y))
+            canvas.alpha_composite(card_im, (x, y))
         else:
             _draw_fallback_card(canvas, x, y, _CARD_W, max_h, pl)
 
-        d_card = ImageDraw.Draw(canvas)
         ovr_txt = str(pl.get("ovr") or "")
         if ovr_txt and max_h > 30:
-            d_card.text((x + 8, y + 6), ovr_txt, font=f_ovr, fill=(0, 0, 0, 185))
-            d_card.text((x + 7, y + 5), ovr_txt, font=f_ovr, fill=(248, 250, 252, 255))
+            draw.text((x + 8, y + 6), ovr_txt, font=f_ovr, fill=(0, 0, 0, 185))
+            draw.text((x + 7, y + 5), ovr_txt, font=f_ovr, fill=(248, 250, 252, 255))
 
         if max_h >= _CARD_H and normalize_card_type(pl.get("type")) == "STANDARD":
             nm = str(pl.get("name") or "")[:16]
-            nw = int(d_card.textlength(nm, font=f_std_name)) if hasattr(d_card, "textlength") else len(nm) * 6
+            nw = int(draw.textlength(nm, font=f_std_name)) if hasattr(draw, "textlength") else len(nm) * 6
             nx = x + max(4, (_CARD_W - nw) // 2)
-            d_card.text((nx + 1, y + _CARD_H - 35), nm, font=f_std_name, fill=(0, 0, 0, 190))
-            d_card.text((nx, y + _CARD_H - 36), nm, font=f_std_name, fill=(248, 250, 252, 255))
+            draw.text((nx + 1, y + _CARD_H - 35), nm, font=f_std_name, fill=(0, 0, 0, 190))
+            draw.text((nx, y + _CARD_H - 36), nm, font=f_std_name, fill=(248, 250, 252, 255))
 
-        # Keep exact border style (white highlight on card 0, gray on cards 1+)
         if max_h >= _CARD_H:
             if idx == 0:
-                d_card.rectangle([x, y, x + _CARD_W - 1, y + _CARD_H - 1], outline=(255, 255, 255, 255), width=2)
+                draw.rectangle([x, y, x + _CARD_W - 1, y + _CARD_H - 1], outline=(255, 255, 255, 255), width=2)
             else:
-                d_card.rectangle([x, y, x + _CARD_W - 1, y + _CARD_H - 1], outline=(105, 112, 124, 180), width=1)
+                draw.rectangle([x, y, x + _CARD_W - 1, y + _CARD_H - 1], outline=(105, 112, 124, 180), width=1)
         else:
-            # Top/side borders for row 2 peek
-            d_card.line([(x, y), (x + _CARD_W - 1, y)], fill=(105, 112, 124, 180), width=1)
-            d_card.line([(x, y), (x, y + max_h - 1)], fill=(105, 112, 124, 180), width=1)
-            d_card.line([(x + _CARD_W - 1, y), (x + _CARD_W - 1, y + max_h - 1)], fill=(105, 112, 124, 180), width=1)
+            draw.line([(x, y), (x + _CARD_W - 1, y)], fill=(105, 112, 124, 180), width=1)
+            draw.line([(x, y), (x, y + max_h - 1)], fill=(105, 112, 124, 180), width=1)
+            draw.line([(x + _CARD_W - 1, y), (x + _CARD_W - 1, y + max_h - 1)], fill=(105, 112, 124, 180), width=1)
 
     out = io.BytesIO()
-    canvas.convert("RGB").save(out, format="PNG", optimize=True)
+    canvas.convert("RGB").save(out, format="PNG", compress_level=compress_level)
     fname = f"C{coins}_{code}.png"
     return fname, out.getvalue()
 
@@ -264,12 +352,16 @@ def render_team_batch_images(
     cols: int = 4,
     mode: str = "zip",
     out_dir: Path = DEFAULT_EXPORT_IMG_DIR,
+    zip_out_path: Optional[Path] = None,
+    dat_bytes_map: Optional[Dict[str, Tuple[str, bytes]]] = None,
+    hit_names_map: Optional[Dict[str, List[str]]] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> Dict[str, Any]:
-    """Render showcase PNGs for ``user_codes`` either as a ZIP buffer or saved folder files."""
+    """Render showcase PNGs (or paired ``.dat`` + ``.png`` bundle) in parallel across worker threads."""
     with _TEAM_CACHE_LOCK:
         cache = _load_team_cache()
 
-    clean_codes = []
+    clean_codes: List[str] = []
     seen = set()
     for raw in user_codes:
         c = (raw or "").strip().upper()
@@ -288,21 +380,39 @@ def render_team_batch_images(
         all_pids.extend(int(p.get("id") or 0) for p in sel)
 
     prefetch_card_images(all_pids, max_workers=16)
+    total = len(entries)
+    workers = min(10, max(2, os.cpu_count() or 4))
 
     if mode == "folder":
         out_dir.mkdir(parents=True, exist_ok=True)
         saved_files: List[str] = []
-        for ent in entries:
+        lock = threading.Lock()
+        done_cnt = 0
+
+        def _do_folder(ent: Dict[str, Any]) -> str:
             fname, png_bytes = render_team_showcase_png(
                 ent,
                 card_types=card_types,
                 target_ids=target_ids,
                 max_cards=max_cards,
                 cols=cols,
+                skip_prefetch=True,
+                compress_level=1,
             )
-            fp = out_dir / fname
-            fp.write_bytes(png_bytes)
-            saved_files.append(fname)
+            (out_dir / fname).write_bytes(png_bytes)
+            return fname
+
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(_do_folder, ent) for ent in entries]
+            for fut in as_completed(futs):
+                fn = fut.result()
+                with lock:
+                    saved_files.append(fn)
+                    done_cnt += 1
+                    cur_done = done_cnt
+                if on_progress:
+                    on_progress(cur_done, total)
+
         return {
             "mode": "folder",
             "folder": str(out_dir),
@@ -310,19 +420,211 @@ def render_team_batch_images(
             "files": saved_files[:50],
         }
 
-    zbuf = io.BytesIO()
-    with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for ent in entries:
-            fname, png_bytes = render_team_showcase_png(
-                ent,
+    is_bundle = mode == "bundle_zip"
+    dat_map = dat_bytes_map or {}
+    hnames_map = hit_names_map or {}
+
+    def _render_one(ent: Dict[str, Any]) -> Tuple[str, bytes, Optional[bytes], str]:
+        code = str(ent.get("user_code") or "UNKNOWN").strip().upper()
+        fname, png_bytes = render_team_showcase_png(
+            ent,
+            card_types=card_types,
+            target_ids=target_ids,
+            max_cards=max_cards,
+            cols=cols,
+            skip_prefetch=True,
+            compress_level=1,
+        )
+        if not is_bundle:
+            return fname, png_bytes, None, ""
+        base, summary_txt = _build_bundle_base_name(
+            ent,
+            card_types=card_types,
+            target_ids=target_ids,
+            hit_names_override=hnames_map.get(code),
+        )
+        dat_raw: Optional[bytes] = None
+        if code in dat_map:
+            dat_raw = dat_map[code][1]
+        else:
+            fp = find_dat_by_user_code(code)
+            if fp is not None and fp.is_file():
+                dat_raw = fp.read_bytes()
+        summary_line = f"{code} | Coins: {int(ent.get('coins') or 0)} | HIT: {summary_txt} | Folder: {base}/"
+        return base, png_bytes, dat_raw, summary_line
+
+    zbuf: Optional[io.BytesIO] = None
+    if zip_out_path is not None:
+        zip_out_path.parent.mkdir(parents=True, exist_ok=True)
+        zf = zipfile.ZipFile(zip_out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1)
+    else:
+        zbuf = io.BytesIO()
+        zf = zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1)
+
+    done_cnt = 0
+    summary_lines: List[str] = []
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(_render_one, ent) for ent in entries]
+            for fut in as_completed(futs):
+                name_or_base, png_bytes, dat_raw, summary_line = fut.result()
+                if is_bundle:
+                    zf.writestr(f"{name_or_base}/{name_or_base}.png", png_bytes)
+                    if dat_raw is not None:
+                        zf.writestr(f"{name_or_base}/{name_or_base}.dat", dat_raw)
+                    if summary_line:
+                        summary_lines.append(summary_line)
+                else:
+                    zf.writestr(name_or_base, png_bytes)
+                done_cnt += 1
+                if on_progress:
+                    on_progress(done_cnt, total)
+        if is_bundle and summary_lines:
+            zf.writestr("hits.txt", ("\n".join(sorted(summary_lines)) + "\n").encode("utf-8"))
+    finally:
+        zf.close()
+
+    res: Dict[str, Any] = {
+        "mode": mode,
+        "count": total,
+    }
+    if zip_out_path is not None:
+        res["zip_path"] = str(zip_out_path)
+        res["zip_size"] = zip_out_path.stat().st_size if zip_out_path.is_file() else 0
+    else:
+        res["zip_bytes"] = zbuf.getvalue() if zbuf is not None else b""
+    return res
+
+
+class CaptureBatchManager:
+    """Background batch PNG / (.dat + PNG) capture manager so 3,000+ IDs never time out HTTP."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.running: bool = False
+        self.mode: str = "zip"
+        self.total: int = 0
+        self.done: int = 0
+        self.folder: str = ""
+        self.zip_path: Optional[Path] = None
+        self.zip_filename: str = "pes_team_captures.zip"
+        self.zip_size: int = 0
+        self.error: str = ""
+        self.started_at: float = 0.0
+        self.finished_at: float = 0.0
+
+    def start(
+        self,
+        user_codes: List[str],
+        card_types: Optional[List[str]] = None,
+        target_ids: Optional[List[int]] = None,
+        max_cards: int = 8,
+        cols: int = 4,
+        mode: str = "zip",
+    ) -> None:
+        clean_codes = [c.strip().upper() for c in user_codes if (c or "").strip()]
+        if not clean_codes:
+            raise ValueError("No user_codes provided")
+        with self._lock:
+            if self.running:
+                raise RuntimeError("กำลังแคปรูปอยู่ กรุณารอสักครู่")
+            old_zip = self.zip_path
+            self.running = True
+            self.mode = mode
+            self.total = len(clean_codes)
+            self.done = 0
+            self.folder = str(DEFAULT_EXPORT_IMG_DIR) if mode == "folder" else ""
+            self.zip_path = None
+            self.zip_filename = (
+                f"pes_hit_dat_png_{len(clean_codes)}_ids.zip"
+                if mode == "bundle_zip"
+                else f"pes_team_png_{len(clean_codes)}_ids.zip"
+            )
+            self.zip_size = 0
+            self.error = ""
+            self.started_at = time.time()
+            self.finished_at = 0.0
+        if old_zip and old_zip.is_file():
+            try:
+                old_zip.unlink()
+            except OSError:
+                pass
+
+        threading.Thread(
+            target=self._run,
+            args=(clean_codes, card_types, target_ids, max_cards, cols, mode),
+            daemon=True,
+        ).start()
+
+    def _run(
+        self,
+        user_codes: List[str],
+        card_types: Optional[List[str]],
+        target_ids: Optional[List[int]],
+        max_cards: int,
+        cols: int,
+        mode: str,
+    ) -> None:
+        tmp_zip: Optional[Path] = None
+        try:
+            if mode != "folder":
+                fd, tmp_name = tempfile.mkstemp(prefix="pes_cap_", suffix=".zip")
+                os.close(fd)
+                tmp_zip = Path(tmp_name)
+
+            def _on_prog(done: int, total: int) -> None:
+                with self._lock:
+                    self.done = done
+                    self.total = total
+
+            res = render_team_batch_images(
+                user_codes,
                 card_types=card_types,
                 target_ids=target_ids,
                 max_cards=max_cards,
                 cols=cols,
+                mode=mode,
+                zip_out_path=tmp_zip,
+                on_progress=_on_prog,
             )
-            zf.writestr(fname, png_bytes)
-    return {
-        "mode": "zip",
-        "count": len(entries),
-        "zip_bytes": zbuf.getvalue(),
-    }
+            with self._lock:
+                self.done = res.get("count", self.total)
+                self.total = res.get("count", self.total)
+                if tmp_zip is not None:
+                    self.zip_path = tmp_zip
+                    self.zip_size = int(res.get("zip_size") or 0)
+                if res.get("folder"):
+                    self.folder = str(res["folder"])
+        except Exception as exc:
+            if tmp_zip and tmp_zip.is_file():
+                try:
+                    tmp_zip.unlink()
+                except OSError:
+                    pass
+            with self._lock:
+                self.error = str(exc)
+        finally:
+            with self._lock:
+                self.running = False
+                self.finished_at = time.time()
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "running": self.running,
+                "mode": self.mode,
+                "done": self.done,
+                "total": self.total,
+                "folder": self.folder,
+                "download_ready": bool(self.zip_path and self.zip_path.is_file() and not self.running and not self.error),
+                "zip_filename": self.zip_filename,
+                "zip_size": self.zip_size,
+                "error": self.error,
+                "elapsed_sec": int(max(0.0, (self.finished_at or time.time()) - self.started_at)) if self.started_at else 0,
+            }
+
+    def get_download_info(self) -> Tuple[Path, str]:
+        with self._lock:
+            if self.running or not self.zip_path or not self.zip_path.is_file():
+                raise FileNotFoundError("ยังไม่มีไฟล์ ZIP ที่สร้างเสร็จพร้อมดาวน์โหลด")
+            return self.zip_path, self.zip_filename

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import random
+import re
 import threading
 import time
 import zipfile
@@ -14,26 +15,71 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from ..client.pes_http import PesApiError, PesHttpClient, ProtocolConfig
 from ..models.dat_account import PesDatAccount, extract_coin_tag, has_any_dat_file, iter_dat_files
-from .dat_vault import DEFAULT_INBOX_DIR, _parse_single_or_multiline, invalidate_vault_cache
-from .id_creator import DEFAULT_OUTPUT_DIR
+from .dat_vault import (
+    DEFAULT_GACHA_HIT_DIR,
+    DEFAULT_GACHA_NORANDOM_DIR,
+    DEFAULT_INBOX_DIR,
+    _parse_single_or_multiline,
+    invalidate_vault_cache,
+)
+from .id_creator import DEFAULT_GEN_DIR, DEFAULT_OUTPUT_DIR
 from .reroll_runner import load_proxies_text, parse_proxy_lines
 from .team_checker import _ProxySelector, _flush_team_cache, _save_team_entry, find_dat_by_user_code, normalize_card_type
 
 _AGENTS_LOCK = threading.Lock()
+_HIT_LOG_LOCK = threading.Lock()
 _AGENTS_CACHE: List[Dict[str, Any]] = []
 _AGENTS_UPDATED_AT: float = 0.0
 DEFAULT_GACHA_LAST_RUN = Path(__file__).resolve().parents[1] / "gacha_last_run.json"
 DEFAULT_GACHA_CONFIG = Path(__file__).resolve().parents[1] / "gacha_config.json"
+_SAFE_HIT_NAME_RE = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+
+
+def _sanitize_hit_part(text: str) -> str:
+    cleaned = _SAFE_HIT_NAME_RE.sub("_", str(text or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._-+")
+    return cleaned
+
+
+def build_hit_dat_filename(user_code: str, coins: int, hit_names: List[str]) -> str:
+    """Build ``[{coins}]-{hit_names}-{user_code}.dat`` filename with safe HIT player names."""
+    code = (user_code or "UNKNOWN").strip().upper()
+    seen: set[str] = set()
+    clean_names: List[str] = []
+    for raw in hit_names:
+        nm = _sanitize_hit_part(raw)
+        if nm and nm.lower() not in seen:
+            seen.add(nm.lower())
+            clean_names.append(nm[:36])
+    joined = "+".join(clean_names)
+    if len(joined) > 110:
+        joined = joined[:110].rstrip(" ._-+")
+    if joined:
+        return f"[{int(coins)}]-{joined}-{code}.dat"
+    return f"[{int(coins)}]-{code}.dat"
+
+
+def _append_hit_log(hit_dir: Path, user_code: str, coins: int, hits: List[Dict[str, Any]], filename: str) -> None:
+    """Append a readable HIT record into ``{hit_dir}/hits.txt``."""
+    hit_txt = ", ".join(f"{p.get('name', '?')} ({p.get('ovr', 0)})" for p in hits)
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {user_code} | Coins: {int(coins)} | HIT: {hit_txt} | File: {filename}\n"
+    try:
+        hit_dir.mkdir(parents=True, exist_ok=True)
+        with _HIT_LOG_LOCK:
+            with (hit_dir / "hits.txt").open("a", encoding="utf-8") as fh:
+                fh.write(line)
+    except Exception:
+        pass
 
 
 def normalize_gacha_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize saved gacha preset fields into a consistent JSON-serializable dict."""
     src = str(raw.get("source") or "accounts").strip()
-    if src not in ("accounts", "inbox", "uploaded"):
+    if src not in ("accounts", "gen", "inbox", "gacha_norandom", "uploaded"):
         src = "accounts"
     buy_type = str(raw.get("buy_type") or "BUY_BY_COIN").strip()
     if buy_type not in ("BUY_BY_COIN", "BUY_BY_GP", "BUY_BY_TICKET"):
@@ -267,6 +313,7 @@ class GachaManager:
         self.spins_total: int = 0
         self.hit_count: int = 0
         self.skip_count: int = 0
+        self.norandom_count: int = 0
         self.fail_count: int = 0
 
         self.results: Deque[Dict[str, Any]] = deque(maxlen=200)
@@ -274,6 +321,10 @@ class GachaManager:
         self._spun_set: set[str] = set()
         self.hit_codes: List[str] = []
         self.hit_dat_bytes: Dict[str, bytes] = {}
+        self.hit_dat_files: Dict[str, Tuple[str, bytes]] = {}
+        self.hit_names_map: Dict[str, List[str]] = {}
+        self.norandom_codes: List[str] = []
+        self.norandom_dat_files: Dict[str, Tuple[str, bytes]] = {}
         self.logs: Deque[str] = deque(maxlen=150)
         self._thread: Optional[threading.Thread] = None
 
@@ -298,7 +349,14 @@ class GachaManager:
                 if cfg.max_accounts > 0:
                     accounts_queue = accounts_queue[: cfg.max_accounts]
             else:
-                src_dir = DEFAULT_INBOX_DIR if cfg.source == "inbox" else DEFAULT_OUTPUT_DIR
+                if cfg.source == "inbox":
+                    src_dir = DEFAULT_INBOX_DIR
+                elif cfg.source == "gen":
+                    src_dir = DEFAULT_GEN_DIR
+                elif cfg.source == "gacha_norandom":
+                    src_dir = DEFAULT_GACHA_NORANDOM_DIR
+                else:
+                    src_dir = DEFAULT_OUTPUT_DIR
                 if not has_any_dat_file(src_dir, recursive=True):
                     raise ValueError(f"ไม่พบไฟล์ .dat ใน {src_dir}")
 
@@ -318,12 +376,17 @@ class GachaManager:
             self.spins_total = 0
             self.hit_count = 0
             self.skip_count = 0
+            self.norandom_count = 0
             self.fail_count = 0
             self.results.clear()
             self.spun_codes.clear()
             self._spun_set.clear()
             self.hit_codes.clear()
             self.hit_dat_bytes.clear()
+            self.hit_dat_files.clear()
+            self.hit_names_map.clear()
+            self.norandom_codes.clear()
+            self.norandom_dat_files.clear()
             self.logs.clear()
 
         count_lbl = f"{len(accounts_queue)} ไอดี" if accounts_queue is not None else "กำลังรวบรวมไฟล์ .dat..."
@@ -469,11 +532,69 @@ class GachaManager:
                                 hits = [p for p in pulled if normalize_card_type(p.get("type")) in hit_ct_set]
                             is_hit = bool(hits)
                             uc_norm = str(res["user_code"] or "").strip().upper()
+                            coins_left = int(res.get("coins") or 0)
+
+                            hit_player_names = [str(p.get("name") or "").strip() for p in hits if str(p.get("name") or "").strip()]
+                            hit_detail_labels = [f"{p.get('name', '?')} ({p.get('ovr', 0)})" for p in hits]
+                            hit_fname = build_hit_dat_filename(uc_norm or res["user_code"], coins_left, hit_player_names)
+                            norandom_fname = res["account"].export_filename(coin=coins_left)
+
+                            # Route files into separated folders:
+                            # - HIT -> accounts_gacha_hit/[{coins}]-{hit_names}-{code}.dat + hits.txt
+                            # - norandom (spins_done == 0) -> accounts_gacha_norandom/[{coins}]-{code}.dat
+                            # - normal spun -> updated in source folder
+                            if spins_done_here == 0:
+                                try:
+                                    saved_path = Path(res["account"].save(DEFAULT_GACHA_NORANDOM_DIR, filename=norandom_fname))
+                                    if isinstance(it, Path) and it.is_file() and saved_path.resolve() != it.resolve():
+                                        it.unlink(missing_ok=True)
+                                    invalidate_vault_cache()
+                                except Exception:
+                                    pass
+                            elif is_hit:
+                                try:
+                                    saved_path = Path(res["account"].save(DEFAULT_GACHA_HIT_DIR, filename=hit_fname))
+                                    if isinstance(it, Path) and it.is_file() and saved_path.resolve() != it.resolve():
+                                        it.unlink(missing_ok=True)
+                                    invalidate_vault_cache()
+                                except Exception:
+                                    pass
+                                _append_hit_log(DEFAULT_GACHA_HIT_DIR, uc_norm or res["user_code"], coins_left, hits, hit_fname)
+                            elif isinstance(it, Path) and it.is_file():
+                                try:
+                                    saved_path = Path(res["account"].save(it.parent))
+                                    if saved_path.resolve() != it.resolve() and it.is_file():
+                                        it.unlink(missing_ok=True)
+                                    invalidate_vault_cache()
+                                except Exception:
+                                    pass
+
+                            _save_team_entry(res)
+
                             with self._lock:
                                 self.processed_count += 1
                                 self.spins_total += spins_done_here
                                 if spins_done_here == 0:
                                     self.skip_count += 1
+                                    self.norandom_count += 1
+                                    if uc_norm and uc_norm not in self.norandom_codes:
+                                        self.norandom_codes.append(uc_norm)
+                                    try:
+                                        self.norandom_dat_files[uc_norm or res["user_code"]] = (norandom_fname, res["account"].to_dat_bytes())
+                                    except Exception:
+                                        pass
+                                    self.results.appendleft({
+                                        "user_code": res["user_code"],
+                                        "coins": coins_left,
+                                        "gp": res["gp"],
+                                        "spins_done": 0,
+                                        "stop_reason": res["stop_reason"],
+                                        "is_hit": False,
+                                        "status": "NORANDOM",
+                                        "hit_names": [],
+                                        "pulled_players": [],
+                                        "ts": time.strftime("%H:%M:%S"),
+                                    })
                                 else:
                                     if uc_norm and uc_norm not in self._spun_set:
                                         self._spun_set.add(uc_norm)
@@ -482,25 +603,31 @@ class GachaManager:
                                         self.hit_count += 1
                                         if uc_norm and uc_norm not in self.hit_codes:
                                             self.hit_codes.append(uc_norm)
+                                        self.hit_names_map[uc_norm or res["user_code"]] = hit_detail_labels
                                         try:
-                                            self.hit_dat_bytes[uc_norm or res["user_code"]] = res["account"].to_dat_bytes()
+                                            dat_b = res["account"].to_dat_bytes()
+                                            self.hit_dat_bytes[uc_norm or res["user_code"]] = dat_b
+                                            self.hit_dat_files[uc_norm or res["user_code"]] = (hit_fname, dat_b)
                                         except Exception:
                                             pass
                                     self.results.appendleft({
                                         "user_code": res["user_code"],
-                                        "coins": res["coins"],
+                                        "coins": coins_left,
                                         "gp": res["gp"],
                                         "spins_done": spins_done_here,
                                         "stop_reason": res["stop_reason"],
                                         "is_hit": is_hit,
+                                        "status": "HIT" if is_hit else "SPIN",
+                                        "hit_names": hit_detail_labels if is_hit else [],
                                         "pulled_players": pulled[:12],
                                         "ts": time.strftime("%H:%M:%S"),
                                     })
                             if spins_done_here > 0:
                                 top_txt = ", ".join(f"{p['name']}({p['ovr']})" for p in (hits or pulled)[:4])
-                                self._log(f"[W{wid + 1}] {res['user_code']} x{spins_done_here} ({res['coins']}C): {top_txt}")
+                                prefix = "🎯 HIT " if is_hit else ""
+                                self._log(f"[W{wid + 1}] {prefix}{res['user_code']} x{spins_done_here} ({coins_left}C): {top_txt}")
                             else:
-                                self._log(f"[W{wid + 1}] {res['user_code']}: ข้าม ({res.get('stop_reason') or 'ไม่มีเหรียญ/สิทธิ์'})")
+                                self._log(f"[W{wid + 1}] ⏭️ norandom {res['user_code']} (เหลือ {coins_left}C): {res.get('stop_reason') or 'ไม่มีเหรียญ/สิทธิ์'}")
                             ok = True
                             break
                         except PesApiError as exc:
@@ -548,6 +675,8 @@ class GachaManager:
                 "agent_id": int(agent_id or (self.config.agent_id if self.config else 0)),
                 "spun_codes": list(self.spun_codes),
                 "hit_codes": list(self.hit_codes),
+                "norandom_codes": list(self.norandom_codes),
+                "hit_names_map": dict(self.hit_names_map),
             }
         try:
             DEFAULT_GACHA_LAST_RUN.parent.mkdir(parents=True, exist_ok=True)
@@ -559,12 +688,14 @@ class GachaManager:
 
     def get_last_codes(self) -> Dict[str, Any]:
         with self._lock:
-            if self.spun_codes or self.hit_codes:
+            if self.spun_codes or self.hit_codes or self.norandom_codes:
                 return {
                     "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "agent_id": int(self.config.agent_id if self.config else 0),
                     "spun_codes": list(self.spun_codes),
                     "hit_codes": list(self.hit_codes),
+                    "norandom_codes": list(self.norandom_codes),
+                    "hit_names_map": dict(self.hit_names_map),
                 }
         if DEFAULT_GACHA_LAST_RUN.is_file():
             try:
@@ -575,19 +706,53 @@ class GachaManager:
                         "agent_id": int(raw.get("agent_id") or 0),
                         "spun_codes": [str(c).strip().upper() for c in (raw.get("spun_codes") or []) if str(c).strip()],
                         "hit_codes": [str(c).strip().upper() for c in (raw.get("hit_codes") or []) if str(c).strip()],
+                        "norandom_codes": [str(c).strip().upper() for c in (raw.get("norandom_codes") or []) if str(c).strip()],
+                        "hit_names_map": dict(raw.get("hit_names_map") or {}),
                     }
             except Exception:
                 pass
-        return {"ts": "", "agent_id": 0, "spun_codes": [], "hit_codes": []}
+        return {"ts": "", "agent_id": 0, "spun_codes": [], "hit_codes": [], "norandom_codes": [], "hit_names_map": {}}
 
     def export_hit_zip_bytes(self) -> bytes:
         buf = io.BytesIO()
         with self._lock:
-            entries = list(self.hit_dat_bytes.items())
+            files_map = dict(self.hit_dat_files)
+            raw_map = dict(self.hit_dat_bytes)
+            names_map = dict(self.hit_names_map)
+        summary_lines: List[str] = []
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for code, raw in entries:
-                zf.writestr(f"{code}.dat", raw)
+            codes = list(files_map.keys()) or list(raw_map.keys())
+            for code in codes:
+                if code in files_map:
+                    fname, raw = files_map[code]
+                else:
+                    fname, raw = f"{code}.dat", raw_map[code]
+                zf.writestr(fname, raw)
+                hit_txt = ", ".join(names_map.get(code, [])) or "-"
+                summary_lines.append(f"{code} | HIT: {hit_txt} | File: {fname}")
+            if summary_lines:
+                zf.writestr("hits.txt", ("\n".join(summary_lines) + "\n").encode("utf-8"))
         return buf.getvalue()
+
+    def export_norandom_zip_bytes(self) -> bytes:
+        buf = io.BytesIO()
+        with self._lock:
+            entries = list(self.norandom_dat_files.items())
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for _code, (fname, raw) in entries:
+                zf.writestr(fname, raw)
+        return buf.getvalue()
+
+    def get_hit_bundle_inputs(self) -> Tuple[List[str], Dict[str, Tuple[str, bytes]], Dict[str, List[str]]]:
+        with self._lock:
+            codes = list(self.hit_codes)
+            files_map = dict(self.hit_dat_files)
+            names_map = dict(self.hit_names_map)
+        if not codes:
+            last = self.get_last_codes()
+            codes = list(last.get("hit_codes") or [])
+            names_map = dict(last.get("hit_names_map") or {})
+        return codes, files_map, names_map
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
@@ -603,10 +768,12 @@ class GachaManager:
                 "spins_total": self.spins_total,
                 "hit_count": self.hit_count,
                 "skip_count": self.skip_count,
+                "norandom_count": self.norandom_count,
                 "fail_count": self.fail_count,
                 "spun_count": len(self.spun_codes),
                 "spun_codes": list(self.spun_codes),
                 "hit_codes": list(self.hit_codes),
+                "norandom_codes": list(self.norandom_codes),
                 "results": list(self.results),
                 "logs": list(self.logs)[:60],
             }

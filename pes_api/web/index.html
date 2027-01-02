@@ -827,6 +827,10 @@
     <div style="font-size:11px;color:var(--muted)">ใช้งานได้ (accounts/):</div>
     <div style="font-size:13px;font-weight:700;color:var(--green)" id="side-accounts-total">0 ไฟล์</div>
     <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">
+      <span>สร้างใหม่ (accounts_gen):</span>
+      <strong style="color:var(--green)" id="side-gen-total">0</strong>
+    </div>
+    <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">
       <span>คัดออก (failed):</span>
       <strong style="color:var(--red)" id="side-failed-total">0</strong>
     </div>
@@ -981,6 +985,7 @@
             <label>เก็บเข้า:</label>
             <select id="vault-import-target">
               <option value="accounts">คลังหลัก (accounts/)</option>
+              <option value="gen">สร้างใหม่ (accounts_gen/)</option>
               <option value="inbox">กล่องรอเช็ค (accounts_inbox/)</option>
             </select>
           </div>
@@ -1001,6 +1006,9 @@
       <div class="vault-toolbar" style="margin-bottom:10px">
         <div class="tab-pills">
           <span class="tab-pill active" id="vtab-accounts" onclick="setVaultBucket('accounts')">✅ ใช้ได้ (accounts/)</span>
+          <span class="tab-pill" id="vtab-gen" onclick="setVaultBucket('gen')">🆕 สร้างใหม่ (accounts_gen/)</span>
+          <span class="tab-pill" id="vtab-gacha_hit" onclick="setVaultBucket('gacha_hit')">🎯 Gacha HIT</span>
+          <span class="tab-pill" id="vtab-gacha_norandom" onclick="setVaultBucket('gacha_norandom')">⏭️ norandom</span>
           <span class="tab-pill" id="vtab-failed" onclick="setVaultBucket('failed')">🚫 คัดออก (accounts_failed/)</span>
           <span class="tab-pill" id="vtab-inbox" onclick="setVaultBucket('inbox')">📥 กล่องนำเข้า (accounts_inbox/)</span>
         </div>
@@ -1311,6 +1319,7 @@
         <button class="btn btn-blue" id="btn-cap-zip" onclick="runCaptureStudio('zip')" disabled>📸 แคปโหลดเป็น PNG ZIP (0 รูป)</button>
         <button class="btn btn-green" id="btn-cap-folder" onclick="runCaptureStudio('folder')" disabled>🖼️ เซฟ PNG ลงโฟลเดอร์ exports/team_cards/</button>
         <button class="btn btn-amber" id="btn-cap-dat-zip" onclick="downloadCaptureDatZip()" disabled>📦 โหลดไฟล์ .dat ZIP (0 ไฟล์)</button>
+        <button class="btn btn-green" id="btn-cap-bundle-zip" onclick="runCaptureStudio('bundle_zip')" disabled>📦+🖼️ โหลด .dat + รูป แยกโฟลเดอร์ต่อ ID (0 ไอดี)</button>
         <span id="cap-status" style="font-size:12px;color:var(--muted);margin-left:auto">พร้อมแคปรูปจากข้อมูลที่ดึงแล้ว</span>
       </div>
     </div>
@@ -1358,7 +1367,9 @@
           <div style="font-size:12px;color:var(--muted);margin-bottom:6px">แหล่งไฟล์ .dat ที่จะนำมาสุ่ม</div>
           <select id="gacha-source" class="vault-input" style="width:100%;margin-bottom:8px" onchange="toggleGachaSource()">
             <option value="accounts" selected>คลังหลัก (accounts/)</option>
+            <option value="gen">สร้างใหม่จาก Reroll (accounts_gen/)</option>
             <option value="inbox">กล่องนำเข้า (accounts_inbox/)</option>
+            <option value="gacha_norandom">สุ่มไม่ได้ (accounts_gacha_norandom/)</option>
             <option value="uploaded">ลากวางไฟล์ .dat / .json ด้านล่าง</option>
           </select>
           <input type="file" id="gacha-file-input" multiple accept=".dat,.json,.txt" style="display:none" onchange="handleGachaFiles(this.files)" />
@@ -1412,7 +1423,9 @@
             <button class="btn btn-green" id="btn-gacha-start" onclick="startGacha()">▶ เริ่มสุ่มกาชา</button>
             <button class="btn btn-amber" id="btn-gacha-pause" onclick="pauseGacha()" disabled>⏸ พัก</button>
             <button class="btn btn-red" id="btn-gacha-stop" onclick="stopGacha()" disabled>⏹ หยุด</button>
-            <button class="btn btn-blue" id="btn-gacha-hit-zip" onclick="downloadGachaHitZip()" disabled>📦 โหลด .dat ที่ได้แรร์ (0)</button>
+            <button class="btn btn-blue" id="btn-gacha-hit-zip" onclick="downloadGachaHitZip()" disabled>📦 โหลด .dat HIT (0)</button>
+            <button class="btn btn-green" id="btn-gacha-hit-bundle" onclick="downloadGachaHitBundleZip()" disabled>📦+🖼️ โหลด .dat + รูป HIT (0)</button>
+            <button class="btn btn-amber" id="btn-gacha-norandom-zip" onclick="downloadGachaNorandomZip()" disabled>⏭️ โหลด .dat norandom (0)</button>
             <button class="btn btn-blue" id="btn-gacha-to-cap" onclick="sendGachaToCapture('gacha_all')">📸 เอาตัวที่สุ่มไปแคปรูป</button>
             <button class="btn btn-sm btn-blue" id="btn-gacha-save-cfg" onclick="saveGachaConfig(true)">💾 บันทึก Config</button>
             <button class="btn btn-sm btn-red" id="btn-gacha-clear-cfg" onclick="clearGachaConfig()">🗑️ ล้าง Config</button>
@@ -1469,6 +1482,7 @@
       <label>แหล่งไฟล์</label>
       <select id="in-source">
         <option value="accounts">accounts/ (คลังหลัก)</option>
+        <option value="gen">accounts_gen/ (สร้างใหม่)</option>
         <option value="inbox">accounts_inbox/ (นำเข้าใหม่)</option>
         <option value="pes-input">pes/input-id</option>
       </select>
@@ -1863,9 +1877,11 @@ async function pollState() {
     $('nav-ver').textContent = d.client_version || '6.2.1';
     const scanNote = d.vault_scanning ? ' (กำลังนับ...)' : '';
     const accTotal = (d.accounts_total ?? 0).toLocaleString();
+    const genTotal = (d.gen_total ?? 0).toLocaleString();
     const failTotal = (d.failed_total ?? 0).toLocaleString();
     const inboxTotal = (d.inbox_total ?? 0).toLocaleString();
     $('side-accounts-total').textContent = `${accTotal} ไฟล์${scanNote}`;
+    if ($('side-gen-total')) $('side-gen-total').textContent = `${genTotal} ไฟล์`;
     $('side-failed-total').textContent = `${failTotal} ไฟล์`;
     $('side-inbox-total').textContent = `${inboxTotal} ไฟล์`;
     $('nav-vault-badge').textContent = accTotal;
@@ -1886,7 +1902,7 @@ async function pollState() {
 
     $('kpi-accounts-sub').textContent = activeMode === 'daily'
       ? `สะสมใน accounts/: ${accTotal} ไฟล์${scanNote}`
-      : `ในคลัง accounts/: ${accTotal} ไฟล์ (.dat)${scanNote}`;
+      : `เก็บใน accounts_gen/: ${genTotal} ไฟล์ (.dat)${scanNote}`;
 
     $('kpi-success').textContent = d.success_count.toLocaleString();
     $('kpi-rate-pct').textContent = `${d.success_rate}%`;
@@ -2041,18 +2057,25 @@ async function loadVaultStats(forceRefresh = false) {
     $('vk-failed-sub').textContent = reasons.length ? reasons.join(' · ') : 'ไม่มีรายการที่ถูกคัดออก';
 
     $('side-accounts-total').textContent = `${(s.accounts_total ?? 0).toLocaleString()} ไฟล์`;
+    if ($('side-gen-total')) $('side-gen-total').textContent = `${(s.gen_total ?? 0).toLocaleString()} ไฟล์`;
     $('side-failed-total').textContent = `${(s.failed_total ?? 0).toLocaleString()} ไฟล์`;
     $('side-inbox-total').textContent = `${(s.inbox_total ?? 0).toLocaleString()} ไฟล์`;
     $('nav-vault-badge').textContent = (s.accounts_total ?? 0).toLocaleString();
+    if ($('vtab-gen')) $('vtab-gen').textContent = `🆕 สร้างใหม่ (${(s.gen_total ?? 0).toLocaleString()})`;
+    if ($('vtab-gacha_hit')) $('vtab-gacha_hit').textContent = `🎯 Gacha HIT (${(s.gacha_hit_total ?? 0).toLocaleString()})`;
+    if ($('vtab-gacha_norandom')) $('vtab-gacha_norandom').textContent = `⏭️ norandom (${(s.gacha_norandom_total ?? 0).toLocaleString()})`;
   } catch (e) {}
 }
 
 function setVaultBucket(bucket) {
   vaultBucket = bucket;
   vaultPage = 0;
-  $('vtab-accounts').className = 'tab-pill' + (bucket === 'accounts' ? ' active' : '');
-  $('vtab-failed').className = 'tab-pill' + (bucket === 'failed' ? ' active-red' : '');
-  $('vtab-inbox').className = 'tab-pill' + (bucket === 'inbox' ? ' active' : '');
+  ['accounts', 'gen', 'gacha_hit', 'gacha_norandom', 'failed', 'inbox'].forEach(b => {
+    const el = $('vtab-' + b);
+    if (!el) return;
+    if (b === 'failed') el.className = 'tab-pill' + (bucket === b ? ' active-red' : '');
+    else el.className = 'tab-pill' + (bucket === b ? ' active' : '');
+  });
 
   const isFailed = bucket === 'failed';
   $('btn-restore-all').style.display = isFailed ? 'inline-flex' : 'none';
@@ -3037,7 +3060,7 @@ function updateGachaSavedBadge(cfg, customText = '') {
 
 function applyGachaConfigToForm(cfg) {
   if (!cfg) return;
-  const src = (cfg.source === 'inbox' || cfg.source === 'accounts') ? cfg.source : 'accounts';
+  const src = (cfg.source === 'inbox' || cfg.source === 'accounts' || cfg.source === 'gen' || cfg.source === 'gacha_norandom') ? cfg.source : 'accounts';
   if ($('gacha-source')) $('gacha-source').value = src;
   if ($('gacha-rounds')) $('gacha-rounds').value = String(cfg.rounds ?? 1);
   if ($('gacha-per-round')) $('gacha-per-round').value = String(cfg.count_per_round ?? 1);
@@ -3337,6 +3360,8 @@ async function stopGacha() {
   pollGachaState();
 }
 
+let gachaNorandomCodes = [];
+
 let isGachaPolling = false;
 async function pollGachaState() {
   if (isGachaPolling) return;
@@ -3359,28 +3384,50 @@ async function pollGachaState() {
 
     const proc = d.processed_count || 0;
     const tot = d.total_accounts || 0;
+    const nrCnt = d.norandom_count ?? d.skip_count ?? 0;
     $('gacha-progress-badge').textContent = d.scanning_files && tot === 0
       ? 'กำลังนับไฟล์...'
       : `${proc.toLocaleString()} / ${tot.toLocaleString()} ไอดี`;
-    $('gacha-stats').textContent = `${d.running ? (d.paused ? '⏸ พักชั่วคราว' : (d.scanning_files && tot === 0 ? '📂 กำลังนับไฟล์...' : '🎰 กำลังสุ่มกาชา')) : 'พร้อมสุ่ม'} · สุ่มแล้ว ${proc.toLocaleString()}/${tot.toLocaleString()} ไอดี · ยิงไป ${(d.spins_total || 0).toLocaleString()} รอบ · ได้ตัวแรร์ ${(d.hit_count || 0).toLocaleString()} ไอดี · ข้าม(หมดสิทธิ์/เหรียญ) ${(d.skip_count || 0).toLocaleString()} · พลาด ${(d.fail_count || 0).toLocaleString()} · เวลา ${fmtTime(d.elapsed_sec || 0)}`;
+    $('gacha-stats').textContent = `${d.running ? (d.paused ? '⏸ พักชั่วคราว' : (d.scanning_files && tot === 0 ? '📂 กำลังนับไฟล์...' : '🎰 กำลังสุ่มกาชา')) : 'พร้อมสุ่ม'} · สุ่มแล้ว ${proc.toLocaleString()}/${tot.toLocaleString()} ไอดี · ยิงไป ${(d.spins_total || 0).toLocaleString()} รอบ · 🎯 HIT ${(d.hit_count || 0).toLocaleString()} · ⏭️ norandom ${nrCnt.toLocaleString()} · พลาด ${(d.fail_count || 0).toLocaleString()} · เวลา ${fmtTime(d.elapsed_sec || 0)}`;
 
     gachaHitCodes = d.hit_codes || [];
+    gachaNorandomCodes = d.norandom_codes || [];
     $('btn-gacha-hit-zip').disabled = !gachaHitCodes.length;
-    $('btn-gacha-hit-zip').textContent = `📦 โหลด .dat ที่ได้แรร์ (${gachaHitCodes.length})`;
+    $('btn-gacha-hit-zip').textContent = `📦 โหลด .dat HIT (${gachaHitCodes.length})`;
+    if ($('btn-gacha-hit-bundle')) {
+      $('btn-gacha-hit-bundle').disabled = !gachaHitCodes.length;
+      $('btn-gacha-hit-bundle').textContent = `📦+🖼️ โหลด .dat + รูป HIT (${gachaHitCodes.length})`;
+    }
+    if ($('btn-gacha-norandom-zip')) {
+      $('btn-gacha-norandom-zip').disabled = !gachaNorandomCodes.length;
+      $('btn-gacha-norandom-zip').textContent = `⏭️ โหลด .dat norandom (${gachaNorandomCodes.length})`;
+    }
 
     const rows = d.results || [];
     if (!rows.length) {
       $('gacha-tbody').innerHTML = '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:14px">ยังไม่มีผลการสุ่ม</td></tr>';
     } else {
-      $('gacha-tbody').innerHTML = rows.map(row => `
-        <tr>
-          <td><strong style="color:${row.is_hit ? '#fbbf24' : 'var(--blue)'}">${esc(row.user_code)}</strong> ${row.is_hit ? '<span class="badge live">HIT</span>' : ''}</td>
-          <td>x${row.spins_done}</td>
-          <td>${(row.coins ?? 0).toLocaleString()}</td>
-          <td>${(row.gp ?? 0).toLocaleString()}</td>
-          <td style="white-space:normal;min-width:340px">${renderMiniPlayerStrip(row.pulled_players || [], 8)}</td>
-        </tr>
-      `).join('');
+      $('gacha-tbody').innerHTML = rows.map(row => {
+        const isNr = row.status === 'NORANDOM' || row.spins_done === 0;
+        const badgeHtml = row.is_hit
+          ? '<span class="badge live">HIT</span>'
+          : (isNr ? `<span class="badge" style="color:#fbbf24;border-color:rgba(245,158,11,.4)">NORANDOM (${(row.coins ?? 0).toLocaleString()}C)</span>` : '');
+        const hitTxt = (row.hit_names && row.hit_names.length)
+          ? `<div style="font-size:11px;color:#fbbf24;margin-bottom:3px">🎯 ${esc(row.hit_names.join(', '))}</div>`
+          : '';
+        const rightCell = isNr
+          ? `<span style="color:var(--muted);font-size:11.5px">สุ่มไม่ได้ · เหรียญเหลือ <strong style="color:#fbbf24">${(row.coins ?? 0).toLocaleString()}</strong> (${esc(row.stop_reason || 'ไม่มีเหรียญ/สิทธิ์')})</span>`
+          : `${hitTxt}${renderMiniPlayerStrip(row.pulled_players || [], 8)}`;
+        return `
+          <tr>
+            <td><strong style="color:${row.is_hit ? '#fbbf24' : (isNr ? '#9ca3af' : 'var(--blue)')}">${esc(row.user_code)}</strong> ${badgeHtml}</td>
+            <td>x${row.spins_done}</td>
+            <td><strong style="color:${(row.coins ?? 0) > 0 ? '#fbbf24' : 'var(--muted)'}">${(row.coins ?? 0).toLocaleString()}</strong></td>
+            <td>${(row.gp ?? 0).toLocaleString()}</td>
+            <td style="white-space:normal;min-width:340px">${rightCell}</td>
+          </tr>
+        `;
+      }).join('');
     }
     $('gacha-logs').innerHTML = (d.logs || []).map(l => `<div class="log-line">${esc(l)}</div>`).join('');
   } catch (e) {
@@ -3393,6 +3440,16 @@ async function pollGachaState() {
 async function downloadGachaHitZip() {
   if (!gachaHitCodes.length) { alert('ยังไม่มีไอดีที่ได้ตัวแรร์'); return; }
   window.location.href = '/api/gacha/export-hit-zip';
+}
+
+async function downloadGachaHitBundleZip() {
+  if (!gachaHitCodes.length) { alert('ยังไม่มีไอดีที่ได้ตัวแรร์'); return; }
+  window.location.href = '/api/gacha/export-hit-bundle-zip';
+}
+
+async function downloadGachaNorandomZip() {
+  if (!gachaNorandomCodes.length) { alert('ยังไม่มีไอดีที่สุ่มไม่ได้ (norandom)'); return; }
+  window.location.href = '/api/gacha/export-norandom-zip';
 }
 
 function sendGachaToCapture(srcMode = 'gacha_all') {
@@ -3559,8 +3616,10 @@ async function loadCaptureList(page = 1, keepStatus = false) {
     $('btn-cap-zip').disabled = !total;
     $('btn-cap-folder').disabled = !total;
     $('btn-cap-dat-zip').disabled = !total;
+    if ($('btn-cap-bundle-zip')) $('btn-cap-bundle-zip').disabled = !total;
     $('btn-cap-zip').textContent = `📸 แคปโหลดเป็น PNG ZIP (${total.toLocaleString()} รูป)`;
     $('btn-cap-dat-zip').textContent = `📦 โหลดไฟล์ .dat ZIP (${total.toLocaleString()} ไฟล์)`;
+    if ($('btn-cap-bundle-zip')) $('btn-cap-bundle-zip').textContent = `📦+🖼️ โหลด .dat + รูป แยกโฟลเดอร์ต่อ ID (${total.toLocaleString()} ไอดี)`;
     if (!keepStatus) {
       const srcLbl = apiSource === 'gacha_hit'
         ? `จากตัวสุ่มกาชา HIT (${(d.source_total || 0).toLocaleString()} ไอดี)`
@@ -3622,13 +3681,16 @@ function changeCapturePage(delta) {
 
 async function runCaptureStudio(mode) {
   if (!capCodesAll.length) { alert('ไม่มีไอดีให้แคปรูป'); return; }
-  const btn = mode === 'folder' ? $('btn-cap-folder') : $('btn-cap-zip');
+  const btn = mode === 'folder'
+    ? $('btn-cap-folder')
+    : (mode === 'bundle_zip' ? $('btn-cap-bundle-zip') : $('btn-cap-zip'));
   const orig = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = `⏳ กำลังแคป ${capCodesAll.length.toLocaleString()} รูป...`;
-  $('cap-status').textContent = `⏳ กำลังเรนเดอร์รูปทีม ${capCodesAll.length.toLocaleString()} ไฟล์...`;
+  const allBtns = [$('btn-cap-zip'), $('btn-cap-folder'), $('btn-cap-bundle-zip')].filter(Boolean);
+  allBtns.forEach(b => { b.disabled = true; });
+  btn.textContent = `⏳ กำลังแคป 0 / ${capCodesAll.length.toLocaleString()} รูป...`;
+  $('cap-status').textContent = `⏳ กำลังเริ่มแคปรูป ${capCodesAll.length.toLocaleString()} ไฟล์...`;
   try {
-    const r = await fetch('/api/team/capture-batch', {
+    const startRes = await fetch('/api/team/capture-job/start', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
@@ -3640,31 +3702,47 @@ async function runCaptureStudio(mode) {
         mode,
       }),
     });
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      alert(apiErrMsg(err, 'แคปรูปไม่สำเร็จ'));
+    if (!startRes.ok) {
+      const err = await startRes.json().catch(() => ({}));
+      alert(apiErrMsg(err, 'เริ่มแคปรูปไม่สำเร็จ'));
       $('cap-status').textContent = '❌ แคปรูปไม่สำเร็จ';
       return;
     }
-    if (mode === 'folder') {
-      const d = await r.json();
-      $('cap-status').textContent = `✅ เซฟสำเร็จ ${d.count} รูป ที่ ${d.folder}`;
-      alert(`✅ แคปรูปสำเร็จ ${d.count} ไฟล์\nบันทึกที่: ${d.folder}`);
-    } else {
-      const blob = await r.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `pes_team_png_${capCodesAll.length}_ids.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      $('cap-status').textContent = `✅ ดาวน์โหลด ZIP ${capCodesAll.length} รูปสำเร็จ`;
+    let st = {};
+    while (true) {
+      await new Promise(res => setTimeout(res, 450));
+      const sr = await fetch('/api/team/capture-job/state');
+      if (!sr.ok) throw new Error(`HTTP ${sr.status}`);
+      st = await sr.json();
+      const done = st.done || 0;
+      const total = st.total || capCodesAll.length;
+      const pct = total > 0 ? Math.round((done * 100) / total) : 0;
+      btn.textContent = `⏳ กำลังแคป ${done.toLocaleString()} / ${total.toLocaleString()} (${pct}%)`;
+      $('cap-status').textContent = `⏳ กำลังเรนเดอร์ ${done.toLocaleString()} / ${total.toLocaleString()} รูป (${pct}%) · ${fmtTime(st.elapsed_sec || 0)}`;
+      if (!st.running) break;
     }
+    if (st.error) {
+      alert(`แคปรูปไม่สำเร็จ: ${st.error}`);
+      $('cap-status').textContent = `❌ แคปรูปไม่สำเร็จ: ${st.error}`;
+      return;
+    }
+    if (mode === 'folder') {
+      $('cap-status').textContent = `✅ เซฟสำเร็จ ${(st.done || 0).toLocaleString()} รูป ที่ ${st.folder}`;
+      alert(`✅ แคปรูปสำเร็จ ${(st.done || 0).toLocaleString()} ไฟล์\nบันทึกที่: ${st.folder}`);
+    } else if (st.download_ready) {
+      const mb = ((st.zip_size || 0) / (1024 * 1024)).toFixed(1);
+      $('cap-status').textContent = `✅ สร้าง ZIP สำเร็จ (${(st.done || 0).toLocaleString()} ไอดี, ${mb} MB) · กำลังดาวน์โหลด...`;
+      window.location.href = '/api/team/capture-job/download';
+    } else {
+      $('cap-status').textContent = '❌ ไม่พบไฟล์ ZIP ที่สร้าง';
+    }
+  } catch (e) {
+    alert(`แคปรูปไม่สำเร็จ: ${e.message || e}`);
+    $('cap-status').textContent = `❌ แคปรูปไม่สำเร็จ: ${e.message || e}`;
   } finally {
-    btn.disabled = false;
     btn.textContent = orig;
+    const hasItems = capCodesAll.length > 0;
+    allBtns.forEach(b => { b.disabled = !hasItems; });
   }
 }
 

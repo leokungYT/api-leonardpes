@@ -22,7 +22,7 @@ from .dat_vault import (
     quarantine_failed_dat,
     resolve_source_dir,
 )
-from .id_creator import DEFAULT_OUTPUT_DIR, DEFAULT_PES_INPUT_DIR, PesIdCreator
+from .id_creator import DEFAULT_GEN_DIR, DEFAULT_OUTPUT_DIR, DEFAULT_PES_INPUT_DIR, PesIdCreator
 
 DEFAULT_PROXY_FILE = Path(__file__).resolve().parents[2] / "bin" / "proxy.txt"
 
@@ -178,7 +178,7 @@ class RerollManager:
 
     def _run_loop(self, cfg: RerollConfig, proxies: List[str]) -> None:
         w_count = max(1, min(256, cfg.workers))
-        creator = PesIdCreator(output_dir=DEFAULT_OUTPUT_DIR, pes_input_dir=DEFAULT_PES_INPUT_DIR)
+        creator = PesIdCreator(output_dir=DEFAULT_GEN_DIR, pes_input_dir=DEFAULT_PES_INPUT_DIR)
         next_task_idx = 0
         idx_lock = threading.Lock()
 
