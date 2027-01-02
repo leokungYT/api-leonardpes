@@ -1100,6 +1100,26 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
                 self.assertIn("C150_Lionel Messi_GEN001/C150_Lionel Messi_GEN001.dat", names)
                 self.assertIn("GEN001", zf.read("C150_Lionel Messi_GEN001/C150_Lionel Messi_GEN001.dat").decode("utf-8"))
 
+    def test_decode_uploaded_zip_bom_and_vault_gen_import(self) -> None:
+        _, b_bom = _make_dat("ZIPBOM1", 801, coin=200)
+        raw_bom = b"\xef\xbb\xbf" + b_bom + b"\x00\x00"
+        _, b_z2 = _make_dat("ZIPOK2", 802, coin=300)
+
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w") as zf:
+            zf.writestr("sub/a.dat", raw_bom)
+            zf.writestr("__MACOSX/._a.dat", b"junk")
+            zf.writestr("sub/b.dat", b_z2)
+        b64_zip = base64.b64encode(zbuf.getvalue()).decode("ascii")
+
+        accs = gacha_runner.decode_uploaded_accounts([{"filename": "pack.zip", "content_b64": b64_zip}])
+        self.assertEqual([a.user_code for a in accs], ["ZIPBOM1", "ZIPOK2"])
+        self.assertEqual(accs[0].coin, None)  # filename inside zip was a.dat without [tag]
+
+        imp = dat_vault.import_dat_items([("one.dat", raw_bom)], target_bucket="gen")
+        self.assertEqual(imp["imported"], 1)
+        self.assertTrue((self.gen_dir / "ZIPBOM1.dat").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

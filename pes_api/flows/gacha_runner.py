@@ -210,27 +210,31 @@ def fetch_live_agents_snapshot(
         fp = find_dat_by_user_code(user_code)
         if fp is not None:
             acc = PesDatAccount.from_file(fp)
-    if acc is None and DEFAULT_OUTPUT_DIR.is_dir():
-        stack = [str(DEFAULT_OUTPUT_DIR)]
-        while stack and acc is None:
-            cur = stack.pop()
-            try:
-                with os.scandir(cur) as it:
-                    for entry in it:
-                        name = entry.name
-                        if entry.is_dir(follow_symlinks=False):
-                            if not name.startswith(".") and name != "__pycache__" and not name.startswith("backup_"):
-                                stack.append(entry.path)
-                        elif name.lower().endswith(".dat") and entry.is_file(follow_symlinks=False):
-                            try:
-                                acc = PesDatAccount.from_file(entry.path)
-                                break
-                            except Exception:
-                                continue
-            except OSError:
-                continue
     if acc is None:
-        raise FileNotFoundError("ไม่พบไฟล์ .dat ใน accounts/ สำหรับดึงข้อมูลตู้จากเซิร์ฟเวอร์")
+        search_dirs = [DEFAULT_OUTPUT_DIR, DEFAULT_GEN_DIR, DEFAULT_INBOX_DIR, DEFAULT_GACHA_HIT_DIR, DEFAULT_GACHA_NORANDOM_DIR]
+        for sdir in search_dirs:
+            if acc is not None or not sdir.is_dir():
+                continue
+            stack = [str(sdir)]
+            while stack and acc is None:
+                cur = stack.pop()
+                try:
+                    with os.scandir(cur) as it:
+                        for entry in it:
+                            name = entry.name
+                            if entry.is_dir(follow_symlinks=False):
+                                if not name.startswith(".") and name != "__pycache__" and not name.startswith("backup_"):
+                                    stack.append(entry.path)
+                            elif name.lower().endswith(".dat") and entry.is_file(follow_symlinks=False):
+                                try:
+                                    acc = PesDatAccount.from_file(entry.path)
+                                    break
+                                except Exception:
+                                    continue
+                except OSError:
+                    continue
+    if acc is None:
+        raise FileNotFoundError("ไม่พบไฟล์ .dat ใน accounts/ หรือ accounts_gen/ สำหรับดึงข้อมูลตู้จากเซิร์ฟเวอร์")
 
     px: Optional[str] = None
     if use_proxy:
@@ -252,18 +256,31 @@ def fetch_live_agents_snapshot(
 
 
 def decode_uploaded_accounts(uploaded_items: List[Dict[str, Any]]) -> List[PesDatAccount]:
-    """Decode drag-and-drop ``.dat`` / ``.json`` / multi-line items into ``PesDatAccount`` list."""
+    """Decode drag-and-drop ``.dat`` / ``.zip`` / ``.json`` / multi-line items into ``PesDatAccount`` list."""
     out: List[PesDatAccount] = []
     seen = set()
-    for item in uploaded_items:
-        fname = str(item.get("filename") or "upload.dat")
-        raw_bytes = b""
-        if item.get("content_b64"):
-            raw_bytes = base64.b64decode(item["content_b64"])
-        elif item.get("text"):
-            raw_bytes = str(item["text"]).encode("utf-8")
+
+    def _consume_payload(fname: str, raw_bytes: bytes) -> None:
         if not raw_bytes:
-            continue
+            return
+        if fname.lower().endswith(".zip") or raw_bytes[:2] == b"PK":
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        norm = info.filename.replace("\\", "/")
+                        if "__MACOSX" in norm or ".." in norm.split("/"):
+                            continue
+                        low = norm.lower()
+                        if not (low.endswith(".dat") or low.endswith(".json") or low.endswith(".txt")):
+                            continue
+                        if info.file_size > 1024 * 1024:
+                            continue
+                        _consume_payload(Path(norm).name, zf.read(info.filename))
+                return
+            except Exception:
+                return
         for sub_name, sub_bytes in _parse_single_or_multiline(fname, raw_bytes):
             try:
                 acc = PesDatAccount.from_bytes(sub_bytes, file_path=sub_name)
@@ -272,6 +289,15 @@ def decode_uploaded_accounts(uploaded_items: List[Dict[str, Any]]) -> List[PesDa
                     out.append(acc)
             except Exception:
                 continue
+
+    for item in uploaded_items:
+        fname = str(item.get("filename") or "upload.dat")
+        raw_bytes = b""
+        if item.get("content_b64"):
+            raw_bytes = base64.b64decode(item["content_b64"])
+        elif item.get("text"):
+            raw_bytes = str(item["text"]).encode("utf-8")
+        _consume_payload(fname, raw_bytes)
     return out
 
 

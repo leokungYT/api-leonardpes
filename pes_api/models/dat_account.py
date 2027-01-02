@@ -41,7 +41,7 @@ class PesDatAccount:
 
     @classmethod
     def from_bytes(cls, raw: bytes, file_path: Optional[str] = None) -> "PesDatAccount":
-        text = raw.decode("utf-8", errors="strict").strip()
+        text = raw.decode("utf-8-sig", errors="strict").rstrip("\x00 \r\n\t").strip()
         data = json.loads(text)
         auth_code = str(data.get("auth_code") or "").strip()
         user_code = str(data.get("user_code") or "").strip()

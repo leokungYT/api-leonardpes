@@ -1364,17 +1364,21 @@
       </div>
       <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:12px;margin-bottom:10px">
         <div>
-          <div style="font-size:12px;color:var(--muted);margin-bottom:6px">แหล่งไฟล์ .dat ที่จะนำมาสุ่ม</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px">
+            <span style="font-size:12px;color:var(--muted)">แหล่งไฟล์ .dat ที่จะนำมาสุ่ม</span>
+            <button type="button" class="btn btn-sm" onclick="$('gacha-folder-input').click()">📂 เลือกโฟลเดอร์</button>
+          </div>
           <select id="gacha-source" class="vault-input" style="width:100%;margin-bottom:8px" onchange="toggleGachaSource()">
             <option value="accounts" selected>คลังหลัก (accounts/)</option>
             <option value="gen">สร้างใหม่จาก Reroll (accounts_gen/)</option>
             <option value="inbox">กล่องนำเข้า (accounts_inbox/)</option>
             <option value="gacha_norandom">สุ่มไม่ได้ (accounts_gacha_norandom/)</option>
-            <option value="uploaded">ลากวางไฟล์ .dat / .json ด้านล่าง</option>
+            <option value="uploaded">ลากวางไฟล์ .dat / .zip / โฟลเดอร์ ด้านล่าง</option>
           </select>
-          <input type="file" id="gacha-file-input" multiple accept=".dat,.json,.txt" style="display:none" onchange="handleGachaFiles(this.files)" />
+          <input type="file" id="gacha-file-input" multiple accept=".dat,.zip,.json,.txt" style="display:none" onchange="handleGachaFiles(this.files, false)" />
+          <input type="file" id="gacha-folder-input" webkitdirectory directory multiple style="display:none" onchange="handleGachaFiles(this.files, true)" />
           <div id="gacha-dropzone" class="gacha-drop" onclick="$('gacha-file-input').click()" ondragover="event.preventDefault();this.classList.add('drag')" ondragleave="this.classList.remove('drag')" ondrop="handleGachaDrop(event)">
-            <div id="gacha-drop-label">📂 ลากไฟล์ .dat มาวางตรงนี้ หรือคลิกเพื่อเลือกไฟล์</div>
+            <div id="gacha-drop-label">📂 ลากไฟล์ .dat / .zip หรือโฟลเดอร์มาวางตรงนี้ หรือคลิกเลือกไฟล์</div>
           </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;justify-content:space-between">
@@ -1885,6 +1889,19 @@ async function pollState() {
     $('side-failed-total').textContent = `${failTotal} ไฟล์`;
     $('side-inbox-total').textContent = `${inboxTotal} ไฟล์`;
     $('nav-vault-badge').textContent = accTotal;
+
+    const gSel = $('gacha-source');
+    if (gSel) {
+      const optMap = {
+        accounts: `คลังหลัก (accounts/ · ${accTotal} ไฟล์)`,
+        gen: `สร้างใหม่จาก Reroll (accounts_gen/ · ${genTotal} ไฟล์)`,
+        inbox: `กล่องนำเข้า (accounts_inbox/ · ${inboxTotal} ไฟล์)`,
+        gacha_norandom: `สุ่มไม่ได้ (accounts_gacha_norandom/ · ${(d.gacha_norandom_total ?? 0).toLocaleString()} ไฟล์)`,
+      };
+      Array.from(gSel.options).forEach(opt => {
+        if (optMap[opt.value]) opt.textContent = optMap[opt.value];
+      });
+    }
 
     if (activeMode === 'vault') return;
     if (activeMode === 'capture') {
@@ -3286,68 +3303,130 @@ function toggleGachaSource() {
   scheduleSaveGachaConfig();
 }
 
-function handleGachaDrop(ev) {
+async function _collectDroppedEntries(dataTransfer) {
+  const files = [];
+  const items = Array.from(dataTransfer?.items || []);
+  const hasEntries = items.some(it => typeof it.webkitGetAsEntry === 'function');
+  if (!hasEntries) {
+    return Array.from(dataTransfer?.files || []);
+  }
+  async function walkEntry(entry) {
+    if (!entry) return;
+    if (entry.isFile) {
+      const f = await new Promise((resolve) => entry.file(resolve, () => resolve(null)));
+      if (f) files.push(f);
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      while (true) {
+        const batch = await new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+        if (!batch || !batch.length) break;
+        for (const child of batch) await walkEntry(child);
+      }
+    }
+  }
+  for (const it of items) {
+    const entry = it.webkitGetAsEntry();
+    if (entry) await walkEntry(entry);
+  }
+  return files;
+}
+
+async function handleGachaDrop(ev) {
   ev.preventDefault();
   $('gacha-dropzone').classList.remove('drag');
-  if (ev.dataTransfer && ev.dataTransfer.files) {
-    handleGachaFiles(ev.dataTransfer.files);
+  $('gacha-drop-label').innerHTML = '⏳ กำลังสแกนไฟล์ที่ลากวาง...';
+  try {
+    const files = await _collectDroppedEntries(ev.dataTransfer);
+    await handleGachaFiles(files, true);
+  } catch (e) {
+    $('gacha-drop-label').innerHTML = '📂 ลากไฟล์ .dat / .zip หรือโฟลเดอร์มาวางตรงนี้ หรือคลิกเลือกไฟล์';
+    alert('อ่านไฟล์ที่ลากวางไม่สำเร็จ: ' + (e.message || e));
   }
 }
 
-async function handleGachaFiles(fileList) {
-  const arr = Array.from(fileList || []);
-  if (!arr.length) return;
+async function handleGachaFiles(fileList, filterExts = false) {
+  const rawArr = Array.from(fileList || []);
+  const arr = rawArr.filter(f => {
+    if (!f || f.size === 0) return false;
+    const low = (f.name || '').toLowerCase();
+    if (!filterExts) return true;
+    return low.endsWith('.dat') || low.endsWith('.zip') || low.endsWith('.json') || low.endsWith('.txt');
+  });
+  if (!arr.length) {
+    $('gacha-drop-label').innerHTML = '📂 ลากไฟล์ .dat / .zip หรือโฟลเดอร์มาวางตรงนี้ หรือคลิกเลือกไฟล์';
+    alert('ไม่พบไฟล์ .dat / .zip / .json / .txt ที่ใช้งานได้');
+    return;
+  }
+  $('gacha-drop-label').innerHTML = `⏳ กำลังอ่าน ${arr.length.toLocaleString()} ไฟล์...`;
   const loaded = [];
-  for (const f of arr) {
-    const b64 = await new Promise((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = () => {
-        const s = String(fr.result || '');
-        resolve(s.includes(',') ? s.split(',')[1] : s);
-      };
-      fr.onerror = reject;
-      fr.readAsDataURL(f);
-    });
-    loaded.push({ filename: f.name, content_b64: b64 });
+  for (let i = 0; i < arr.length; i++) {
+    const f = arr[i];
+    try {
+      const buf = await f.arrayBuffer();
+      if (!buf || !buf.byteLength) continue;
+      loaded.push({ filename: f.name, content_b64: arrayBufferToBase64(buf) });
+    } catch (e) {
+      // skip unreadable file entry (e.g., folder handle)
+    }
+    if ((i + 1) % 200 === 0) {
+      $('gacha-drop-label').innerHTML = `⏳ กำลังอ่าน ${i + 1} / ${arr.length} ไฟล์...`;
+    }
+  }
+  if (!loaded.length) {
+    $('gacha-drop-label').innerHTML = '📂 ลากไฟล์ .dat / .zip หรือโฟลเดอร์มาวางตรงนี้ หรือคลิกเลือกไฟล์';
+    alert('ไม่สามารถอ่านไฟล์ที่เลือกได้ (ตรวจสอบว่าเป็นไฟล์ .dat หรือ .zip)');
+    return;
   }
   gachaUploadedItems = loaded;
   $('gacha-source').value = 'uploaded';
-  $('gacha-drop-label').innerHTML = `✅ โหลดไฟล์สำหรับสุ่มแล้ว <strong style="color:var(--green)">${loaded.length} ไฟล์</strong> (พร้อมกดเริ่มสุ่ม)`;
+  $('gacha-drop-label').innerHTML = `✅ โหลดไฟล์สำหรับสุ่มแล้ว <strong style="color:var(--green)">${loaded.length.toLocaleString()} ไฟล์</strong> (พร้อมกดเริ่มสุ่ม)`;
 }
 
 async function startGacha() {
   if (!selectedAgentId) { alert('กรุณาเลือกตู้กาชาด้านบนก่อน'); return; }
   const src = $('gacha-source').value;
   if (src === 'uploaded' && !gachaUploadedItems.length) {
-    alert('กรุณาลากวางไฟล์ .dat ลงช่องด้านซ้ายก่อน');
+    alert('กรุณาลากวางไฟล์ .dat / .zip ลงช่องด้านซ้ายก่อน');
     return;
   }
-  await saveGachaConfig(false);
-  const r = await fetch('/api/gacha/start', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      agent_id: selectedAgentId,
-      source: src,
-      rounds: parseInt($('gacha-rounds').value || '1', 10),
-      count_per_round: parseInt($('gacha-per-round').value || '1', 10),
-      buy_type: $('gacha-buy-type').value,
-      min_coins: parseInt($('gacha-min-coins').value || '0', 10),
-      max_accounts: Math.max(0, parseInt($('gacha-max-acc').value || '0', 10) || 0),
-      workers: Math.max(1, Math.min(512, parseInt($('gacha-workers').value || '8', 10) || 8)),
-      use_proxy: $('gacha-proxy').checked,
-      stop_on_hit: $('gacha-stop-hit').checked,
-      stop_card_types: ['BIG_TIME', 'EPIC', 'SHOW_TIME'],
-      stop_player_ids: Array.from(selectedTargetCards.keys()),
-      uploaded_items: src === 'uploaded' ? gachaUploadedItems : [],
-    }),
-  });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    alert(apiErrMsg(d, 'เริ่มสุ่มไม่สำเร็จ'));
-    return;
+  const btn = $('btn-gacha-start');
+  const prevTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังเริ่ม...'; }
+  try {
+    await saveGachaConfig(false);
+    const r = await fetch('/api/gacha/start', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        agent_id: selectedAgentId,
+        source: src,
+        rounds: parseInt($('gacha-rounds').value || '1', 10),
+        count_per_round: parseInt($('gacha-per-round').value || '1', 10),
+        buy_type: $('gacha-buy-type').value,
+        min_coins: parseInt($('gacha-min-coins').value || '0', 10),
+        max_accounts: Math.max(0, parseInt($('gacha-max-acc').value || '0', 10) || 0),
+        workers: Math.max(1, Math.min(512, parseInt($('gacha-workers').value || '8', 10) || 8)),
+        use_proxy: $('gacha-proxy').checked,
+        stop_on_hit: $('gacha-stop-hit').checked,
+        stop_card_types: ['BIG_TIME', 'EPIC', 'SHOW_TIME'],
+        stop_player_ids: Array.from(selectedTargetCards.keys()),
+        uploaded_items: src === 'uploaded' ? gachaUploadedItems : [],
+      }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      alert(apiErrMsg(d, 'เริ่มสุ่มไม่สำเร็จ'));
+      return;
+    }
+    await pollGachaState();
+  } catch (e) {
+    alert('เริ่มสุ่มไม่สำเร็จ: ' + (e.message || e));
+  } finally {
+    if (btn && btn.textContent === '⏳ กำลังเริ่ม...') {
+      btn.textContent = prevTxt || '▶ เริ่มสุ่มกาชา';
+      btn.disabled = false;
+    }
   }
-  pollGachaState();
 }
 
 async function pauseGacha() {

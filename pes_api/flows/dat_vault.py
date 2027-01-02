@@ -699,8 +699,8 @@ def import_dat_items(
 ) -> Dict[str, Any]:
     """Validate, deduplicate, and collect a batch of ``(filename, bytes)`` into a vault bucket."""
     failed_dir = failed_dir or DEFAULT_FAILED_DIR
-    if target_bucket not in ("accounts", "inbox"):
-        raise ValueError("target_bucket must be 'accounts' or 'inbox'")
+    if target_bucket not in ("accounts", "gen", "inbox"):
+        raise ValueError("target_bucket must be 'accounts', 'gen', or 'inbox'")
     target_dir = resolve_vault_dir(target_bucket)
     target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -864,8 +864,8 @@ class FolderImportManager:
         src_dir = Path(folder_path).expanduser()
         if not src_dir.is_dir():
             raise ValueError(f"ไม่พบโฟลเดอร์: {folder_path}")
-        if target_bucket not in ("accounts", "inbox"):
-            raise ValueError("target_bucket must be 'accounts' or 'inbox'")
+        if target_bucket not in ("accounts", "gen", "inbox"):
+            raise ValueError("target_bucket must be 'accounts', 'gen', or 'inbox'")
         target_dir = resolve_vault_dir(target_bucket)
         if src_dir.resolve() == target_dir.resolve():
             raise ValueError("โฟลเดอร์ต้นทางและปลายทางเป็นโฟลเดอร์เดียวกัน")
@@ -1039,8 +1039,8 @@ def restore_failed_items(
 ) -> Dict[str, Any]:
     """Restore quarantined ``.dat`` files from ``accounts_failed/`` back into ``accounts`` or ``inbox``."""
     failed_dir = failed_dir or DEFAULT_FAILED_DIR
-    if target_bucket not in ("accounts", "inbox"):
-        raise ValueError("target_bucket must be 'accounts' or 'inbox'")
+    if target_bucket not in ("accounts", "gen", "inbox"):
+        raise ValueError("target_bucket must be 'accounts', 'gen', or 'inbox'")
     target_dir = resolve_vault_dir(target_bucket)
     if not failed_dir.is_dir():
         return {"restored": 0, "unparseable": 0, "target_bucket": target_bucket}
