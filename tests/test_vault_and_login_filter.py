@@ -1227,6 +1227,14 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
                 self.assertIn("C300_Pele_CUSTID9/C300_Pele_CUSTID9.dat", bnames)
                 self.assertIn("C300_Pele_CUSTID9/C300_Pele_CUSTID9.png", bnames)
 
+        # Verify /api/pick-folder handles Thai / non-ASCII folder paths without cp1252 UnicodeEncodeError
+        fake_proc = MagicMock(returncode=0, stdout="C:\\Users\\leoku\\Desktop\\โฟลเดอร์ไอดี", stderr="")
+        with patch.object(server.subprocess, "run", return_value=fake_proc) as mock_run:
+            r_pick = client.post("/api/pick-folder")
+            self.assertEqual(r_pick.status_code, 200)
+            self.assertEqual(r_pick.json(), {"path": "C:\\Users\\leoku\\Desktop\\โฟลเดอร์ไอดี", "cancelled": False})
+            self.assertEqual(mock_run.call_args.kwargs.get("encoding"), "utf-8")
+
 
 if __name__ == "__main__":
     unittest.main()

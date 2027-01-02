@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 import subprocess
 import sys
 import time
@@ -676,13 +677,24 @@ class TeamExportZipRequest(BaseModel):
 def pick_local_folder():
     """Open native OS folder picker dialog cleanly in a separate process."""
     script = (
-        "import tkinter as tk; from tkinter import filedialog; "
+        "import os, sys, tkinter as tk; from tkinter import filedialog; "
         "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
-        "p = filedialog.askdirectory(title='เลือกโฟลเดอร์ไฟล์ .dat'); "
-        "print(p or ''); r.destroy()"
+        "p = filedialog.askdirectory(title='Select .dat Folder'); "
+        "out = os.path.normpath(p) if p else ''; "
+        "sys.stdout.buffer.write(out.encode('utf-8')); "
+        "sys.stdout.buffer.flush(); r.destroy()"
     )
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     try:
-        proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=120,
+        )
         if proc.returncode != 0:
             raise HTTPException(status_code=500, detail=(proc.stderr or "เปิดหน้าต่างเลือกโฟลเดอร์ไม่สำเร็จ").strip())
         chosen = (proc.stdout or "").strip()
