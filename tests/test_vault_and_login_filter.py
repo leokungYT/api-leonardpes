@@ -554,8 +554,14 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
             patch.object(dat_vault, "DEFAULT_GACHA_NORANDOM_DIR", self.gacha_norandom_dir),
             patch.object(team_checker, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
             patch.object(team_checker, "DEFAULT_GEN_DIR", self.gen_dir),
+            patch.object(team_checker, "DEFAULT_INBOX_DIR", self.inbox_dir),
             patch.object(team_checker, "DEFAULT_GACHA_HIT_DIR", self.gacha_hit_dir),
             patch.object(team_checker, "DEFAULT_GACHA_NORANDOM_DIR", self.gacha_norandom_dir),
+            patch.object(team_render, "DEFAULT_OUTPUT_DIR", self.accounts_dir),
+            patch.object(team_render, "DEFAULT_GEN_DIR", self.gen_dir),
+            patch.object(team_render, "DEFAULT_INBOX_DIR", self.inbox_dir),
+            patch.object(team_render, "DEFAULT_GACHA_HIT_DIR", self.gacha_hit_dir),
+            patch.object(team_render, "DEFAULT_GACHA_NORANDOM_DIR", self.gacha_norandom_dir),
             patch.object(team_checker, "DEFAULT_TEAM_CACHE", self.team_cache),
             patch.object(team_checker, "_TEAM_MEM_CACHE", None),
             patch.object(team_checker, "_TEAM_DIRTY", False),
@@ -1119,6 +1125,107 @@ class TestTeamAndPlayerDbFixes(unittest.TestCase):
         imp = dat_vault.import_dat_items([("one.dat", raw_bom)], target_bucket="gen")
         self.assertEqual(imp["imported"], 1)
         self.assertTrue((self.gen_dir / "ZIPBOM1.dat").is_file())
+
+    def test_capture_and_hit_from_selected_folder(self) -> None:
+        # Put one ID in accounts/ and a separate ID in a custom folder (both cached in team_cache)
+        acc_main, _ = _make_dat("MAINID1", 901, coin=100)
+        acc_main.save(self.accounts_dir, "[100]-MAINID1.dat")
+
+        custom_dir = self.base / "custom_box_ids"
+        custom_dir.mkdir(parents=True, exist_ok=True)
+        acc_cust, _ = _make_dat("CUSTID9", 902, coin=300)
+        acc_cust.save(custom_dir, "[300]-CUSTID9.dat")
+
+        team_checker._save_team_entry({
+            "user_code": "MAINID1",
+            "coins": 100,
+            "gp": 1000,
+            "total_players": 1,
+            "special_count": 1,
+            "players": [{"id": 89138556575063, "name": "Lionel Messi", "ovr": 107, "stars": 5, "type": "BIG_TIME"}],
+        }, flush_now=True)
+
+        # Scan uncached custom folder via TeamCheckManager
+        def fake_team(_self, account: PesDatAccount):
+            return {
+                "user_code": account.user_code,
+                "user_id": account.user_id,
+                "coins": 300,
+                "gp": 2000,
+                "total_players": 1,
+                "special_count": 1,
+                "players": [{"id": 88040387119495, "name": "Pele", "ovr": 106, "stars": 5, "type": "EPIC"}],
+            }
+
+        tmgr = TeamCheckManager()
+        with (
+            patch.object(ProtocolConfig, "load", return_value=MagicMock(is_ready=True)),
+            patch.object(PesHttpClient, "get_team_players", fake_team),
+        ):
+            tmgr.start(TeamScanConfig(
+                card_types=["EPIC"],
+                source="folder_custom",
+                folder_path=str(custom_dir),
+                only_uncached=True,
+                workers=1,
+                use_proxy=False,
+            ))
+            deadline = time.time() + 10
+            while tmgr.running and time.time() < deadline:
+                time.sleep(0.05)
+
+        self.assertEqual(tmgr.snapshot()["total_files"], 1)
+        self.assertEqual(tmgr.snapshot()["matched_count"], 1)
+
+        client = TestClient(server.app)
+        # Match cached filtered to folder_custom -> returns only CUSTID9 (not MAINID1)
+        r_m = client.post("/api/team/match-cached", json={
+            "source": "folder_custom",
+            "folder_path": str(custom_dir),
+            "card_types": ["BIG_TIME", "EPIC"],
+            "skip_empty": True,
+        })
+        self.assertEqual(r_m.status_code, 200)
+        dm = r_m.json()
+        self.assertEqual(dm["matched_codes"], ["CUSTID9"])
+        self.assertEqual(dm["folder_files_total"], 1)
+
+        # Export .dat ZIP directly from custom folder
+        r_zip = client.post("/api/team/export-hit-zip", json={
+            "user_codes": ["CUSTID9"],
+            "source": "folder_custom",
+            "folder_path": str(custom_dir),
+        })
+        self.assertEqual(r_zip.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(r_zip.content), "r") as zf:
+            self.assertEqual(zf.namelist(), ["[300]-CUSTID9.dat"])
+
+        # Export bundle (.dat + .png per-ID folder) from custom folder
+        with (
+            patch.object(team_render, "_download_card_image", return_value=None),
+            patch.object(server, "capture_batch_manager", team_render.CaptureBatchManager()),
+        ):
+            r_s = client.post("/api/team/capture-job/start", json={
+                "user_codes": ["CUSTID9"],
+                "card_types": ["EPIC"],
+                "mode": "bundle_zip",
+                "source": "folder_custom",
+                "folder_path": str(custom_dir),
+            })
+            self.assertEqual(r_s.status_code, 200)
+            deadline = time.time() + 10
+            st = {}
+            while time.time() < deadline:
+                st = client.get("/api/team/capture-job/state").json()
+                if not st["running"]:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(st["download_ready"])
+            r_dl = client.get("/api/team/capture-job/download")
+            with zipfile.ZipFile(io.BytesIO(r_dl.content), "r") as zf_b:
+                bnames = set(zf_b.namelist())
+                self.assertIn("C300_Pele_CUSTID9/C300_Pele_CUSTID9.dat", bnames)
+                self.assertIn("C300_Pele_CUSTID9/C300_Pele_CUSTID9.png", bnames)
 
 
 if __name__ == "__main__":

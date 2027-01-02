@@ -22,10 +22,12 @@ from ..client.player_db import (
     infer_card_type_from_id,
     sync_player_index_from_server,
 )
-from ..models.dat_account import PesDatAccount, has_any_dat_file, iter_dat_files
+from ..models.dat_account import PesDatAccount, extract_user_code_from_filename, has_any_dat_file, iter_dat_files
 from .dat_vault import (
     DEFAULT_GACHA_HIT_DIR,
     DEFAULT_GACHA_NORANDOM_DIR,
+    DEFAULT_INBOX_DIR,
+    DEFAULT_PES_INPUT_DIR,
     list_vault_items,
 )
 from .id_creator import DEFAULT_GEN_DIR, DEFAULT_OUTPUT_DIR
@@ -420,9 +422,105 @@ def match_cached_teams(
     }
 
 
-def export_matched_zip(user_codes: List[str], root: Optional[Path] = None) -> bytes:
+def resolve_team_source_dir(source: str = "accounts", folder_path: str = "") -> Path:
+    """Resolve a folder bucket name or custom directory path for team scanning / capture."""
+    key = (source or "accounts").strip()
+    low = key.lower()
+    if low in ("custom", "folder_custom"):
+        fp_txt = (folder_path or "").strip()
+        if not fp_txt:
+            raise ValueError("กรุณาระบุ Path โฟลเดอร์ที่ต้องการ")
+        p = Path(fp_txt).expanduser()
+        if not p.is_dir():
+            raise ValueError(f"ไม่พบโฟลเดอร์: {fp_txt}")
+        return p
+    if low.startswith("folder_"):
+        low = low[len("folder_") :]
+    elif low == "scan_accounts":
+        low = "accounts"
+    mapping = {
+        "accounts": DEFAULT_OUTPUT_DIR,
+        "gen": DEFAULT_GEN_DIR,
+        "gacha_hit": DEFAULT_GACHA_HIT_DIR,
+        "gacha_norandom": DEFAULT_GACHA_NORANDOM_DIR,
+        "inbox": DEFAULT_INBOX_DIR,
+        "pes-input": DEFAULT_PES_INPUT_DIR,
+    }
+    if low in mapping:
+        return mapping[low]
+    p = Path(key).expanduser()
+    if p.is_dir():
+        return p
+    raise ValueError(f"ไม่พบโฟลเดอร์ต้นทาง: {source}")
+
+
+def _extract_codes_from_dat_path(p: Path, allow_read: bool = False) -> List[str]:
+    codes: List[str] = []
+    raw_stem = extract_user_code_from_filename(p.name).strip()
+    if raw_stem and raw_stem.lower() != "online_user_id_data":
+        codes.append(raw_stem.upper())
+        if "-" in raw_stem:
+            tail = raw_stem.rsplit("-", 1)[-1].strip().upper()
+            if tail and tail not in codes:
+                codes.append(tail)
+    elif allow_read:
+        try:
+            acc = PesDatAccount.from_file(p)
+            if acc.user_code:
+                codes.append(acc.user_code.strip().upper())
+        except Exception:
+            pass
+    return codes
+
+
+def build_dat_path_map(roots: List[Path]) -> Dict[str, Path]:
+    """Build a single-pass ``user_code -> Path`` index across ``roots`` (earlier roots win)."""
+    mapping: Dict[str, Path] = {}
+    for target_root in roots:
+        if not target_root or not target_root.is_dir():
+            continue
+        paths = iter_dat_files(target_root, recursive=True, sort=False)
+        allow_read = len(paths) <= 1000
+        for p in paths:
+            for code in _extract_codes_from_dat_path(p, allow_read=allow_read):
+                mapping.setdefault(code, p)
+    return mapping
+
+
+def collect_folder_user_codes(folder_dir: Path) -> Tuple[set[str], int]:
+    """Return ``(user_codes_set, total_dat_files)`` found inside ``folder_dir``."""
+    if not folder_dir.is_dir():
+        return set(), 0
+    paths = iter_dat_files(folder_dir, recursive=True, sort=False)
+    allow_read = len(paths) <= 1500
+    codes: set[str] = set()
+    for p in paths:
+        for c in _extract_codes_from_dat_path(p, allow_read=allow_read):
+            codes.add(c)
+    return codes, len(paths)
+
+
+def export_matched_zip(
+    user_codes: List[str],
+    root: Optional[Path] = None,
+    source: str = "",
+    folder_path: str = "",
+) -> bytes:
     """Create a ZIP archive in memory containing ``.dat`` files for the given ``user_codes``."""
-    target_root = root if root is not None else DEFAULT_OUTPUT_DIR
+    roots: List[Path] = []
+    if root is not None:
+        roots.append(root)
+    else:
+        if source or folder_path:
+            try:
+                roots.append(resolve_team_source_dir(source or "custom", folder_path))
+            except ValueError:
+                pass
+        for r in (DEFAULT_OUTPUT_DIR, DEFAULT_GACHA_HIT_DIR, DEFAULT_GEN_DIR, DEFAULT_INBOX_DIR, DEFAULT_GACHA_NORANDOM_DIR):
+            if r not in roots:
+                roots.append(r)
+
+    path_map = build_dat_path_map(roots)
     buf = io.BytesIO()
     seen = set()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -431,7 +529,7 @@ def export_matched_zip(user_codes: List[str], root: Optional[Path] = None) -> by
             if not code or code in seen:
                 continue
             seen.add(code)
-            fp = find_dat_by_user_code(code, root=target_root)
+            fp = path_map.get(code)
             if fp is not None and fp.is_file():
                 zf.write(fp, arcname=fp.name)
     return buf.getvalue()
@@ -641,6 +739,8 @@ class TeamScanConfig:
     workers: int = 16
     use_proxy: bool = True
     timeout_sec: int = 15
+    source: str = "accounts"
+    folder_path: str = ""
 
 
 class TeamCheckManager:
@@ -678,8 +778,9 @@ class TeamCheckManager:
                 raise RuntimeError("Team scan is already running")
             if not ProtocolConfig.load().is_ready:
                 raise ValueError("protocol.json is not configured")
-            if not has_any_dat_file(DEFAULT_OUTPUT_DIR, recursive=True):
-                raise ValueError(f"ไม่พบไฟล์ .dat ใน {DEFAULT_OUTPUT_DIR}")
+            src_dir = resolve_team_source_dir(cfg.source, cfg.folder_path)
+            if not has_any_dat_file(src_dir, recursive=True):
+                raise ValueError(f"ไม่พบไฟล์ .dat ใน {src_dir}")
             proxies = parse_proxy_lines(load_proxies_text()) if cfg.use_proxy else []
             if proxies:
                 random.shuffle(proxies)
@@ -698,8 +799,8 @@ class TeamCheckManager:
             self.results.clear()
             self.logs.clear()
 
-        self._log(f"เริ่มเช็คนักเตะในทีม | คำค้น='{cfg.query or 'ทั้งหมด/ตัวแรร์'}' (กำลังรวบรวมไฟล์ .dat...)")
-        self._thread = threading.Thread(target=self._run_loop, args=(cfg, proxies), daemon=True)
+        self._log(f"เริ่มเช็คนักเตะในทีม ({src_dir.name}/) | คำค้น='{cfg.query or 'ทั้งหมด/ตัวแรร์'}' (กำลังรวบรวมไฟล์ .dat...)")
+        self._thread = threading.Thread(target=self._run_loop, args=(cfg, proxies, src_dir), daemon=True)
         self._thread.start()
 
     def pause_toggle(self) -> bool:
@@ -724,14 +825,15 @@ class TeamCheckManager:
             self._pause_event.set()
             self._log("กำลังหยุดสแกน...")
 
-    def _run_loop(self, cfg: TeamScanConfig, proxies: List[str]) -> None:
+    def _run_loop(self, cfg: TeamScanConfig, proxies: List[str], src_dir: Optional[Path] = None) -> None:
         terms = [t.strip().lower() for t in cfg.query.split(",") if t.strip()]
         idx = 0
         idx_lock = threading.Lock()
         w_count = max(1, min(256, cfg.workers))
+        scan_root = src_dir or resolve_team_source_dir(cfg.source, cfg.folder_path)
 
         try:
-            dat_files = iter_dat_files(DEFAULT_OUTPUT_DIR, recursive=True, sort=False)
+            dat_files = iter_dat_files(scan_root, recursive=True, sort=False)
             if len(dat_files) <= 5000:
                 dat_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
             else:

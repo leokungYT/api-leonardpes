@@ -17,13 +17,17 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
+from .dat_vault import DEFAULT_GACHA_HIT_DIR, DEFAULT_GACHA_NORANDOM_DIR, DEFAULT_INBOX_DIR
+from .id_creator import DEFAULT_GEN_DIR, DEFAULT_OUTPUT_DIR
 from .team_checker import (
     _TEAM_CACHE_LOCK,
     _load_team_cache,
+    build_dat_path_map,
     check_single_team,
     filter_players_by_criteria,
     find_dat_by_user_code,
     normalize_card_type,
+    resolve_team_source_dir,
 )
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -334,14 +338,25 @@ def render_team_showcase_png(
     return fname, out.getvalue()
 
 
-def get_team_entry_for_render(user_code: str, use_proxy: bool = False) -> Dict[str, Any]:
+def get_team_entry_for_render(
+    user_code: str,
+    use_proxy: bool = False,
+    source: str = "",
+    folder_path: str = "",
+) -> Dict[str, Any]:
     code = (user_code or "").strip().upper()
     with _TEAM_CACHE_LOCK:
         cache = _load_team_cache()
         entry = cache.get(code)
     if entry and entry.get("players"):
         return entry
-    return check_single_team(code, use_proxy=use_proxy)
+    root: Optional[Path] = None
+    if source or folder_path:
+        try:
+            root = resolve_team_source_dir(source or "custom", folder_path)
+        except ValueError:
+            root = None
+    return check_single_team(code, use_proxy=use_proxy, root=root)
 
 
 def render_team_batch_images(
@@ -356,6 +371,8 @@ def render_team_batch_images(
     dat_bytes_map: Optional[Dict[str, Tuple[str, bytes]]] = None,
     hit_names_map: Optional[Dict[str, List[str]]] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
+    source: str = "",
+    folder_path: str = "",
 ) -> Dict[str, Any]:
     """Render showcase PNGs (or paired ``.dat`` + ``.png`` bundle) in parallel across worker threads."""
     with _TEAM_CACHE_LOCK:
@@ -423,6 +440,18 @@ def render_team_batch_images(
     is_bundle = mode == "bundle_zip"
     dat_map = dat_bytes_map or {}
     hnames_map = hit_names_map or {}
+    dat_path_map: Dict[str, Path] = {}
+    if is_bundle:
+        roots: List[Path] = []
+        if source or folder_path:
+            try:
+                roots.append(resolve_team_source_dir(source or "custom", folder_path))
+            except ValueError:
+                pass
+        for r in (DEFAULT_OUTPUT_DIR, DEFAULT_GACHA_HIT_DIR, DEFAULT_GEN_DIR, DEFAULT_INBOX_DIR, DEFAULT_GACHA_NORANDOM_DIR):
+            if r not in roots:
+                roots.append(r)
+        dat_path_map = build_dat_path_map(roots)
 
     def _render_one(ent: Dict[str, Any]) -> Tuple[str, bytes, Optional[bytes], str]:
         code = str(ent.get("user_code") or "UNKNOWN").strip().upper()
@@ -447,7 +476,7 @@ def render_team_batch_images(
         if code in dat_map:
             dat_raw = dat_map[code][1]
         else:
-            fp = find_dat_by_user_code(code)
+            fp = dat_path_map.get(code) or find_dat_by_user_code(code)
             if fp is not None and fp.is_file():
                 dat_raw = fp.read_bytes()
         summary_line = f"{code} | Coins: {int(ent.get('coins') or 0)} | HIT: {summary_txt} | Folder: {base}/"
@@ -521,6 +550,8 @@ class CaptureBatchManager:
         max_cards: int = 8,
         cols: int = 4,
         mode: str = "zip",
+        source: str = "",
+        folder_path: str = "",
     ) -> None:
         clean_codes = [c.strip().upper() for c in user_codes if (c or "").strip()]
         if not clean_codes:
@@ -552,7 +583,7 @@ class CaptureBatchManager:
 
         threading.Thread(
             target=self._run,
-            args=(clean_codes, card_types, target_ids, max_cards, cols, mode),
+            args=(clean_codes, card_types, target_ids, max_cards, cols, mode, source, folder_path),
             daemon=True,
         ).start()
 
@@ -564,6 +595,8 @@ class CaptureBatchManager:
         max_cards: int,
         cols: int,
         mode: str,
+        source: str = "",
+        folder_path: str = "",
     ) -> None:
         tmp_zip: Optional[Path] = None
         try:
@@ -586,6 +619,8 @@ class CaptureBatchManager:
                 mode=mode,
                 zip_out_path=tmp_zip,
                 on_progress=_on_prog,
+                source=source,
+                folder_path=folder_path,
             )
             with self._lock:
                 self.done = res.get("count", self.total)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -56,10 +58,12 @@ from .flows.team_checker import (
     TeamCheckManager,
     TeamScanConfig,
     check_single_team,
+    collect_folder_user_codes,
     export_matched_zip,
     list_accounts_with_teams,
     list_player_catalog,
     match_cached_teams,
+    resolve_team_source_dir,
     sync_player_index_from_server,
 )
 from .flows.team_render import (
@@ -645,6 +649,8 @@ class TeamScanStartRequest(BaseModel):
     workers: int = Field(default=16, ge=1, le=512)
     use_proxy: bool = Field(default=True)
     timeout_sec: int = Field(default=15, ge=5, le=60)
+    source: str = Field(default="accounts")
+    folder_path: str = Field(default="")
 
 
 class TeamMatchCachedRequest(BaseModel):
@@ -655,12 +661,38 @@ class TeamMatchCachedRequest(BaseModel):
     min_stars: int = Field(default=0, ge=0, le=5)
     min_coins: int = Field(default=0, ge=0)
     skip_empty: bool = Field(default=True)
-    source: str = Field(default="cached")  # cached | gacha_all | gacha_hit
+    source: str = Field(default="cached")  # cached | gacha_all | gacha_hit | folder_*
+    folder_path: str = Field(default="")
     user_codes: Optional[List[str]] = Field(default=None)
 
 
 class TeamExportZipRequest(BaseModel):
     user_codes: List[str] = Field(default_factory=list)
+    source: str = Field(default="")
+    folder_path: str = Field(default="")
+
+
+@app.post("/api/pick-folder")
+def pick_local_folder():
+    """Open native OS folder picker dialog cleanly in a separate process."""
+    script = (
+        "import tkinter as tk; from tkinter import filedialog; "
+        "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
+        "p = filedialog.askdirectory(title='เลือกโฟลเดอร์ไฟล์ .dat'); "
+        "print(p or ''); r.destroy()"
+    )
+    try:
+        proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            raise HTTPException(status_code=500, detail=(proc.stderr or "เปิดหน้าต่างเลือกโฟลเดอร์ไม่สำเร็จ").strip())
+        chosen = (proc.stdout or "").strip()
+        return {"path": chosen, "cancelled": not bool(chosen)}
+    except subprocess.TimeoutExpired:
+        return {"path": "", "cancelled": True}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get("/api/team/catalog")
@@ -679,10 +711,23 @@ def team_sync_catalog():
 @app.post("/api/team/match-cached")
 def team_match_cached(req: TeamMatchCachedRequest):
     filter_codes = req.user_codes
-    if filter_codes is None and req.source in ("gacha_all", "gacha_hit"):
-        last_g = gacha_manager.get_last_codes()
-        filter_codes = last_g["hit_codes"] if req.source == "gacha_hit" else last_g["spun_codes"]
-    return match_cached_teams(
+    folder_info: dict = {}
+    if filter_codes is None:
+        if req.source in ("gacha_all", "gacha_hit"):
+            last_g = gacha_manager.get_last_codes()
+            filter_codes = last_g["hit_codes"] if req.source == "gacha_hit" else last_g["spun_codes"]
+        elif req.source != "cached":
+            try:
+                src_dir = resolve_team_source_dir(req.source, req.folder_path)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            folder_codes, folder_files_total = collect_folder_user_codes(src_dir)
+            filter_codes = list(folder_codes)
+            folder_info = {
+                "folder_dir": str(src_dir),
+                "folder_files_total": folder_files_total,
+            }
+    res = match_cached_teams(
         target_ids=req.target_ids,
         query=req.query,
         card_types=req.card_types,
@@ -692,11 +737,14 @@ def team_match_cached(req: TeamMatchCachedRequest):
         skip_empty=req.skip_empty,
         user_codes=filter_codes,
     )
+    if folder_info:
+        res.update(folder_info)
+    return res
 
 
 @app.post("/api/team/export-hit-zip")
 def team_export_hit_zip(req: TeamExportZipRequest):
-    data = export_matched_zip(req.user_codes)
+    data = export_matched_zip(req.user_codes, source=req.source, folder_path=req.folder_path)
     return Response(
         content=data,
         media_type="application/zip",
@@ -710,7 +758,9 @@ class TeamCaptureBatchRequest(BaseModel):
     target_ids: List[int] = Field(default_factory=list)
     max_cards: int = Field(default=8, ge=1, le=16)
     cols: int = Field(default=4, ge=1, le=6)
-    mode: str = Field(default="zip")  # "zip" or "folder"
+    mode: str = Field(default="zip")  # "zip" or "folder" or "bundle_zip"
+    source: str = Field(default="")
+    folder_path: str = Field(default="")
 
 
 @app.get("/api/team/capture-one/{user_code}")
@@ -722,9 +772,11 @@ def team_capture_one(
     cols: int = 4,
     download: bool = False,
     use_proxy: bool = False,
+    source: str = "",
+    folder_path: str = "",
 ):
     try:
-        entry = get_team_entry_for_render(user_code, use_proxy=use_proxy)
+        entry = get_team_entry_for_render(user_code, use_proxy=use_proxy, source=source, folder_path=folder_path)
         ct_list = [c.strip() for c in card_types.split(",") if c.strip()] if card_types else None
         tid_list = [int(x) for x in target_ids.split(",") if x.strip().isdigit()] if target_ids else None
         fname, png_bytes = render_team_showcase_png(
@@ -757,6 +809,8 @@ def team_capture_batch(req: TeamCaptureBatchRequest):
         max_cards=req.max_cards,
         cols=req.cols,
         mode=req.mode,
+        source=req.source,
+        folder_path=req.folder_path,
     )
     if req.mode == "folder":
         return res
@@ -777,6 +831,8 @@ def team_capture_job_start(req: TeamCaptureBatchRequest):
             max_cards=req.max_cards,
             cols=req.cols,
             mode=req.mode,
+            source=req.source,
+            folder_path=req.folder_path,
         )
         return {"status": "started"}
     except RuntimeError as exc:
@@ -844,6 +900,8 @@ def team_start(req: TeamScanStartRequest):
             workers=req.workers,
             use_proxy=req.use_proxy,
             timeout_sec=req.timeout_sec,
+            source=req.source,
+            folder_path=req.folder_path,
         )
         team_manager.start(cfg)
         return {"status": "started"}

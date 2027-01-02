@@ -1141,7 +1141,25 @@
         </div>
       </div>
       <div class="vault-toolbar" style="margin-bottom:8px">
-        <input type="text" class="vault-input" id="team-scan-query" placeholder="ค้นหาชื่อนักเตะ (เว้นว่าง = กรองตาม Card Type · คั่นด้วย , เช่น Xavi, Vieira)" style="min-width:260px;flex:1" />
+        <div class="ctrl-group">
+          <label>โฟลเดอร์</label>
+          <select id="team-scan-source" onchange="onTeamScanSourceChange()">
+            <option value="accounts" selected>accounts/ (คลังหลัก)</option>
+            <option value="gen">accounts_gen/ (สร้างใหม่)</option>
+            <option value="gacha_hit">accounts_gacha_hit/ (HIT กาชา)</option>
+            <option value="gacha_norandom">accounts_gacha_norandom/ (สุ่มไม่ได้)</option>
+            <option value="inbox">accounts_inbox/ (กล่องนำเข้า)</option>
+            <option value="custom">📂 เลือกโฟลเดอร์เอง...</option>
+          </select>
+        </div>
+        <div class="ctrl-group" id="team-custom-folder-wrap" style="display:none;min-width:240px">
+          <label>Path โฟลเดอร์</label>
+          <div style="display:flex;gap:4px">
+            <input type="text" class="vault-input" id="team-scan-folder-path" placeholder="เช่น C:\path\to\dats" style="width:200px" />
+            <button type="button" class="btn btn-sm" onclick="browseLocalFolder('team-scan-folder-path')">📂</button>
+          </div>
+        </div>
+        <input type="text" class="vault-input" id="team-scan-query" placeholder="ค้นหาชื่อนักเตะ (เว้นว่าง = กรองตาม Card Type · คั่นด้วย , เช่น Xavi, Vieira)" style="min-width:220px;flex:1" />
         <div class="ctrl-group">
           <label>ขั้นต่ำดาว</label>
           <select id="team-scan-stars">
@@ -1260,13 +1278,25 @@
 
       <div class="vault-toolbar" style="margin-bottom:8px">
         <div class="ctrl-group">
-          <label>แหล่งไอดี</label>
+          <label>แหล่งไอดี / โฟลเดอร์</label>
           <select id="cap-source" onchange="onCaptureSourceChange()">
             <option value="cached" selected>💾 คลังที่สแกน/สุ่มแล้วทั้งหมด (team_cache)</option>
             <option value="gacha_all">🎰 ตัวที่สุ่มกาชาไปแล้ว (ทั้งหมด)</option>
             <option value="gacha_hit">🎯 ตัวที่สุ่มกาชาไปแล้ว (เฉพาะ HIT)</option>
-            <option value="scan_accounts">📂 สแกนจาก accounts/ เพิ่มเติม (Multi-Worker)</option>
+            <option value="folder_accounts">📁 โฟลเดอร์ accounts/ (คลังหลัก)</option>
+            <option value="folder_gen">📁 โฟลเดอร์ accounts_gen/ (สร้างใหม่)</option>
+            <option value="folder_gacha_hit">📁 โฟลเดอร์ accounts_gacha_hit/ (HIT กาชา)</option>
+            <option value="folder_gacha_norandom">📁 โฟลเดอร์ accounts_gacha_norandom/ (สุ่มไม่ได้)</option>
+            <option value="folder_inbox">📁 โฟลเดอร์ accounts_inbox/ (กล่องนำเข้า)</option>
+            <option value="folder_custom">📂 เลือกโฟลเดอร์เอง (ระบุ Path)</option>
           </select>
+        </div>
+        <div class="ctrl-group" id="cap-custom-folder-wrap" style="display:none;min-width:260px">
+          <label>Path โฟลเดอร์ .dat</label>
+          <div style="display:flex;gap:4px">
+            <input type="text" class="vault-input" id="cap-folder-path" placeholder="เช่น C:\Users\...\my_dats" style="width:220px" onkeydown="if(event.key==='Enter')loadCaptureList(1)" />
+            <button type="button" class="btn btn-sm" onclick="browseLocalFolder('cap-folder-path', () => loadCaptureList(1))">📂 เลือก</button>
+          </div>
         </div>
         <input type="text" class="vault-input" id="cap-search" placeholder="ค้นหา user_code หรือชื่อนักเตะ (คั่นด้วย , เช่น Messi, Neymar)" style="flex:1;min-width:200px" onkeydown="if(event.key==='Enter')loadCaptureList(1)" />
         <div class="ctrl-group">
@@ -2645,8 +2675,37 @@ async function checkSingleTeam() {
   }
 }
 
+function onTeamScanSourceChange() {
+  const src = $('team-scan-source')?.value || 'accounts';
+  const wrap = $('team-custom-folder-wrap');
+  if (wrap) wrap.style.display = src === 'custom' ? 'inline-flex' : 'none';
+}
+
+async function browseLocalFolder(inputId, onPicked = null) {
+  try {
+    const r = await fetch('/api/pick-folder', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      alert(apiErrMsg(d, 'เปิดหน้าต่างเลือกโฟลเดอร์ไม่สำเร็จ (กรุณาพิมพ์ Path เอง)'));
+      return;
+    }
+    if (d.path && $(inputId)) {
+      $(inputId).value = d.path;
+      if (typeof onPicked === 'function') onPicked(d.path);
+    }
+  } catch (e) {
+    alert('เปิดหน้าต่างเลือกโฟลเดอร์ไม่สำเร็จ: ' + (e.message || e));
+  }
+}
+
 async function startTeamScan() {
   showingCachedMatch = false;
+  const src = $('team-scan-source')?.value || 'accounts';
+  const folderPath = ($('team-scan-folder-path')?.value || '').trim();
+  if (src === 'custom' && !folderPath) {
+    alert('กรุณาระบุหรือเลือก Path โฟลเดอร์ก่อน');
+    return;
+  }
   const r = await fetch('/api/team/start', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -2660,6 +2719,8 @@ async function startTeamScan() {
       skip_empty: !!$('team-skip-empty')?.checked,
       workers: Math.max(1, Math.min(512, parseInt($('team-scan-workers').value || '16', 10) || 16)),
       use_proxy: $('team-scan-proxy').checked,
+      source: src,
+      folder_path: folderPath,
     }),
   });
   if (!r.ok) {
@@ -3549,15 +3610,33 @@ let capScanWasRunning = false;
 let capLastScanCount = -1;
 let capLastReloadAt = 0;
 
+function isCaptureFolderSource(src) {
+  return String(src || '').startsWith('folder_') || src === 'scan_accounts';
+}
+
+function getCaptureFolderParams() {
+  const src = $('cap-source')?.value || 'cached';
+  const folderPath = ($('cap-folder-path')?.value || '').trim();
+  return { src, folderPath };
+}
+
 function onCaptureSourceChange(reload = true) {
   const src = $('cap-source')?.value || 'cached';
-  const isScan = src === 'scan_accounts';
+  const isScan = isCaptureFolderSource(src);
+  const isCustom = src === 'folder_custom';
+  if ($('cap-custom-folder-wrap')) $('cap-custom-folder-wrap').style.display = isCustom ? 'inline-flex' : 'none';
   $('cap-scan-workers-grp').style.display = isScan ? 'inline-flex' : 'none';
   $('cap-scan-proxy-lbl').style.display = isScan ? 'inline-flex' : 'none';
   $('cap-scan-uncached-lbl').style.display = isScan ? 'inline-flex' : 'none';
   $('btn-cap-pause').style.display = isScan ? 'inline-flex' : 'none';
   $('btn-cap-stop').style.display = isScan ? 'inline-flex' : 'none';
-  if (reload && !isScan) loadCaptureList(1);
+  if (reload) {
+    if (isCustom && !($('cap-folder-path')?.value || '').trim()) {
+      $('cap-status').textContent = '📂 กรุณาพิมพ์ Path โฟลเดอร์หรือกด "📂 เลือก" แล้วกด ▶ เริ่ม / 🔄 โหลดรายการ';
+      return;
+    }
+    loadCaptureList(1);
+  }
 }
 
 function syncCapturePills() {
@@ -3586,9 +3665,13 @@ function applyCapturePreset(preset) {
 }
 
 async function startCaptureRun() {
-  const src = $('cap-source')?.value || 'cached';
+  const { src, folderPath } = getCaptureFolderParams();
   const autoSave = !!$('cap-auto-save')?.checked;
-  if (src === 'scan_accounts') {
+  if (isCaptureFolderSource(src)) {
+    if (src === 'folder_custom' && !folderPath) {
+      alert('กรุณาระบุหรือเลือก Path โฟลเดอร์ .dat ก่อนกดเริ่ม');
+      return;
+    }
     capScanAutoSavePending = autoSave;
     const r = await fetch('/api/team/start', {
       method: 'POST',
@@ -3604,6 +3687,8 @@ async function startCaptureRun() {
         only_uncached: !!$('cap-only-uncached')?.checked,
         workers: Math.max(1, Math.min(512, parseInt($('cap-workers')?.value || '16', 10) || 16)),
         use_proxy: !!$('cap-use-proxy')?.checked,
+        source: src,
+        folder_path: folderPath,
       }),
     });
     if (!r.ok) {
@@ -3629,7 +3714,7 @@ async function pollCaptureScanState() {
   try {
     const r = await fetch('/api/team/state');
     const d = await r.json();
-    const isScanSrc = ($('cap-source')?.value || 'cached') === 'scan_accounts';
+    const isScanSrc = isCaptureFolderSource($('cap-source')?.value || 'cached');
     if ($('btn-cap-start')) $('btn-cap-start').disabled = isScanSrc && !!d.running;
     if ($('btn-cap-pause')) {
       $('btn-cap-pause').disabled = !d.running;
@@ -3668,15 +3753,23 @@ async function pollCaptureScanState() {
 
 async function loadCaptureList(page = 1, keepStatus = false) {
   capPage = Math.max(1, page);
+  const { src, folderPath } = getCaptureFolderParams();
+  if (src === 'folder_custom' && !folderPath) {
+    capItemsAll = [];
+    capCodesAll = [];
+    if (!keepStatus) $('cap-status').textContent = '📂 กรุณาระบุ Path โฟลเดอร์หรือกด "📂 เลือก" แล้วกด ▶ เริ่ม / 🔄 โหลดรายการ';
+    renderCaptureGallery();
+    return;
+  }
   if (!keepStatus) $('cap-status').textContent = 'กำลังค้นหารายการที่ตรงเงื่อนไข...';
-  const src = $('cap-source')?.value || 'cached';
-  const apiSource = (src === 'gacha_all' || src === 'gacha_hit') ? src : 'cached';
+  const apiSource = (src === 'gacha_all' || src === 'gacha_hit' || isCaptureFolderSource(src)) ? src : 'cached';
   try {
     const r = await fetch('/api/team/match-cached', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         source: apiSource,
+        folder_path: folderPath,
         target_ids: Array.from(selectedTargetCards.keys()),
         query: ($('cap-search').value || '').trim(),
         card_types: Array.from(capCardTypes),
@@ -3687,6 +3780,10 @@ async function loadCaptureList(page = 1, keepStatus = false) {
       }),
     });
     const d = await r.json();
+    if (!r.ok) {
+      if (!keepStatus) $('cap-status').textContent = `❌ ${apiErrMsg(d, 'โหลดรายการไม่สำเร็จ')}`;
+      return;
+    }
     capItemsAll = d.items || [];
     capCodesAll = d.matched_codes || [];
     const total = d.matched_total || capCodesAll.length;
@@ -3704,7 +3801,9 @@ async function loadCaptureList(page = 1, keepStatus = false) {
         ? `จากตัวสุ่มกาชา HIT (${(d.source_total || 0).toLocaleString()} ไอดี)`
         : apiSource === 'gacha_all'
           ? `จากตัวที่สุ่มกาชาไปแล้ว (${(d.source_total || 0).toLocaleString()} ไอดี)`
-          : `จากคลังที่สแกนแล้ว ${(d.cached_total || 0).toLocaleString()} ไอดี`;
+          : d.folder_dir
+            ? `จากโฟลเดอร์ ${d.folder_dir} (${(d.folder_files_total || 0).toLocaleString()} ไฟล์ · แคปแล้ว ${(d.source_total || 0).toLocaleString()} ไอดี)`
+            : `จากคลังที่สแกนแล้ว ${(d.cached_total || 0).toLocaleString()} ไอดี`;
       $('cap-status').textContent = `พร้อมแคป ${total.toLocaleString()} ไอดี (${srcLbl})`;
     }
     renderCaptureGallery();
@@ -3733,11 +3832,15 @@ function renderCaptureGallery() {
   const tids = encodeURIComponent(Array.from(selectedTargetCards.keys()).join(','));
   const maxC = parseInt($('cap-max-cards').value || '8', 10);
   const cols = parseInt($('cap-cols').value || '4', 10);
+  const { src: curCapSrc, folderPath: curCapPath } = getCaptureFolderParams();
+  const srcQs = isCaptureFolderSource(curCapSrc)
+    ? `&source=${encodeURIComponent(curCapSrc)}&folder_path=${encodeURIComponent(curCapPath)}`
+    : '';
   $('cap-gallery').innerHTML = slice.map(it => {
     const code = it.user_code;
     const coins = it.coins ?? 0;
     const fname = `C${coins}_${code}.png`;
-    const previewUrl = `/api/team/capture-one/${encodeURIComponent(code)}?card_types=${ct}&target_ids=${tids}&max_cards=${maxC}&cols=${cols}`;
+    const previewUrl = `/api/team/capture-one/${encodeURIComponent(code)}?card_types=${ct}&target_ids=${tids}&max_cards=${maxC}&cols=${cols}${srcQs}`;
     const dlUrl = `${previewUrl}&download=1`;
     return `
       <div class="cap-item">
@@ -3768,6 +3871,7 @@ async function runCaptureStudio(mode) {
   allBtns.forEach(b => { b.disabled = true; });
   btn.textContent = `⏳ กำลังแคป 0 / ${capCodesAll.length.toLocaleString()} รูป...`;
   $('cap-status').textContent = `⏳ กำลังเริ่มแคปรูป ${capCodesAll.length.toLocaleString()} ไฟล์...`;
+  const { src, folderPath } = getCaptureFolderParams();
   try {
     const startRes = await fetch('/api/team/capture-job/start', {
       method: 'POST',
@@ -3779,6 +3883,8 @@ async function runCaptureStudio(mode) {
         max_cards: parseInt($('cap-max-cards').value || '8', 10),
         cols: parseInt($('cap-cols').value || '4', 10),
         mode,
+        source: isCaptureFolderSource(src) ? src : '',
+        folder_path: isCaptureFolderSource(src) ? folderPath : '',
       }),
     });
     if (!startRes.ok) {
@@ -3827,10 +3933,15 @@ async function runCaptureStudio(mode) {
 
 async function downloadCaptureDatZip() {
   if (!capCodesAll.length) { alert('ไม่มีไฟล์ .dat ให้โหลด'); return; }
+  const { src, folderPath } = getCaptureFolderParams();
   const r = await fetch('/api/team/export-hit-zip', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ user_codes: capCodesAll }),
+    body: JSON.stringify({
+      user_codes: capCodesAll,
+      source: isCaptureFolderSource(src) ? src : '',
+      folder_path: isCaptureFolderSource(src) ? folderPath : '',
+    }),
   });
   if (!r.ok) { alert('สร้างไฟล์ ZIP ไม่สำเร็จ'); return; }
   const blob = await r.blob();
